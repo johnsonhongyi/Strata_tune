@@ -184,6 +184,21 @@ def main() -> int:
     print(f"· 短对话 (53 tok)   : TTFT {short_res['ttft_s']}s | Decode {short_res['api_decode_tps']} tok/s | 总耗时 {short_res['total_s']}s")
     print(f"· 中上下文 (1K tok) : TTFT {med_res['ttft_s']}s | Decode {med_res['api_decode_tps']} tok/s | 总耗时 {med_res['total_s']}s")
     print(f"· 长文本 (2.6K tok) : TTFT {long_res['ttft_s']}s | Decode {long_res['api_decode_tps']} tok/s | 总耗时 {long_res['total_s']}s")
+
+    json_out = os.environ.get("STRATA_BENCH_JSON_OUT", "").strip()
+    if json_out:
+        summary = {
+            "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "label": label,
+            "model": MODEL_ID,
+            "short_ttft": short_res["ttft_s"],
+            "short_decode": short_res["api_decode_tps"],
+            "med_ttft": med_res["ttft_s"],
+            "med_decode": med_res["api_decode_tps"],
+            "long_ttft": long_res["ttft_s"],
+            "long_decode": long_res["api_decode_tps"],
+        }
+        Path(json_out).write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
     return 0
 
 

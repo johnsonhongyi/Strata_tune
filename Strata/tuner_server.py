@@ -72,6 +72,7 @@ if not PYTHON_EXE.exists():
     PYTHON_EXE = Path(sys.executable)
 BENCH_SCRIPT = Path(__file__).resolve().parent / "bench_eval.py"
 HTML_PATH = Path(__file__).resolve().parent / "tuner_ui.html"
+BENCH_HISTORY_FILE = STRATA_ROOT / "bench_history.jsonl"
 
 _STATE_LOCK = threading.Lock()
 _BENCH_STATE: dict[str, Any] = {"running": False, "output": "", "ok": None}
@@ -539,12 +540,40 @@ def restart_strata_service() -> dict[str, Any]:
     return start_strata_service()
 
 
+def _read_bench_history(limit: int = 30) -> list[dict[str, Any]]:
+    """读取最近 N 条持久化性能测试历史记录。"""
+    if not BENCH_HISTORY_FILE.is_file():
+        return []
+    items: list[dict[str, Any]] = []
+    for ln in BENCH_HISTORY_FILE.read_text(encoding="utf-8", errors="replace").splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        try:
+            items.append(json.loads(ln))
+        except Exception:  # noqa: BLE001
+            continue
+    return items[-limit:]
+
+
+def _append_bench_history(record: dict[str, Any]) -> None:
+    """追加一条结构化性能测试记录到本地 JSONL 文件。"""
+    with _STATE_LOCK:
+        with BENCH_HISTORY_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
 def _run_bench_worker() -> None:
     try:
+        cfg_snap = read_config_summary()
+        tmp_json = STRATA_ROOT / ".bench_last.json"
+        if tmp_json.exists():
+            tmp_json.unlink(missing_ok=True)
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["STRATA_DATA_DIR"] = str(STRATA_ROOT)
         env["STRATA_ACTIVE_CONFIG"] = str(CONFIG_PATH)
+        env["STRATA_BENCH_JSON_OUT"] = str(tmp_json)
         res = subprocess.run(
             [str(PYTHON_EXE), str(BENCH_SCRIPT), "ui_test", "--quick"],
             capture_output=True,
@@ -556,6 +585,15 @@ def _run_bench_worker() -> None:
         )
         _BENCH_STATE["output"] = (res.stdout or "") + ("\n" + res.stderr if res.stderr else "")
         _BENCH_STATE["ok"] = res.returncode == 0
+        if res.returncode == 0 and tmp_json.is_file():
+            summary = json.loads(tmp_json.read_text(encoding="utf-8"))
+            summary["profile"] = CONFIG_PATH.name
+            summary["kv"] = cfg_snap["kv"]
+            summary["max_context"] = cfg_snap["max_context"]
+            summary["vram_reserve_mib"] = cfg_snap["vram_reserve_mib"]
+            summary["vision_mode"] = cfg_snap["vision_mode"]
+            _append_bench_history(summary)
+            tmp_json.unlink(missing_ok=True)
     except Exception as exc:  # noqa: BLE001
         _BENCH_STATE["output"] = f"测试失败: {exc}"
         _BENCH_STATE["ok"] = False
@@ -602,6 +640,7 @@ class TunerHandler(BaseHTTPRequestHandler):
                     "active_profile": CONFIG_PATH.name,
                     "status": query_hardware_status(),
                     "bench": dict(_BENCH_STATE),
+                    "bench_history": _read_bench_history(30),
                     "managed_alive": managed_alive,
                     "console_logs": "\n".join(_LOG_RING),
                 },
@@ -643,6 +682,12 @@ class TunerHandler(BaseHTTPRequestHandler):
                     write_config_summary(payload)
                 res = restart_strata_service()
                 self._send_json(HTTPStatus.OK, res)
+                return
+            if self.path == "/api/bench/clear":
+                with _STATE_LOCK:
+                    if BENCH_HISTORY_FILE.exists():
+                        BENCH_HISTORY_FILE.unlink()
+                self._send_json(HTTPStatus.OK, {"ok": True})
                 return
             if self.path == "/api/bench":
                 if _BENCH_STATE["running"]:
