@@ -246,6 +246,19 @@
       <span id="gpuText">GPU 遥测加载中...</span>
     </div>
 
+    <div class="telemetry-bar" id="accessBar" style="justify-content:space-between;">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <a id="btnOpenService" href="http://127.0.0.1:8080/" target="_blank" rel="noopener" class="btn-ghost" style="text-decoration:none;border-color:var(--gold);color:var(--gold);">↗ 打开 Strata 页面 (8080)</a>
+        <span id="lanUrlText" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <span style="font-size:12px;color:var(--muted);">API Key:</span>
+        <code id="apiKeyDisplay" style="font-size:12px;color:var(--text);background:#0b1020;padding:3px 8px;border-radius:6px;border:1px solid var(--border);">读取中...</code>
+        <button class="btn-ghost" id="btnToggleKey" onclick="toggleApiKeyVisible()" style="padding:4px 9px;font-size:11px;">显示</button>
+        <button class="btn-ghost" id="btnCopyKey" onclick="copyApiKey()" style="padding:4px 9px;font-size:11px;border-color:var(--green);color:var(--green);">复制 API Key</button>
+      </div>
+    </div>
+
     <div class="telemetry-bar" id="wddmBar" style="justify-content:space-between; display:none;">
       <span id="wddmText"></span>
       <button class="btn-ghost" id="btnApplySuggested" style="display:none; border-color:var(--gold); color:var(--gold);" onclick="applySuggestedReserve()">一键按建议值调整并重启</button>
@@ -577,10 +590,69 @@
       if (Array.from(sel.options).some(o => o.value === curVal)) sel.value = curVal;
     }
 
+    function updateAccessBar(cfg) {
+      if (cfg.api_key !== undefined) window._apiKey = String(cfg.api_key || "");
+      const key = window._apiKey || "";
+      const keyEl = document.getElementById("apiKeyDisplay");
+      const btnToggle = document.getElementById("btnToggleKey");
+      const btnCopy = document.getElementById("btnCopyKey");
+      if (keyEl) {
+        if (!key) {
+          keyEl.textContent = "未设置（免密访问）";
+          if (btnToggle) btnToggle.style.display = "none";
+          if (btnCopy) btnCopy.style.display = "none";
+        } else {
+          const masked = key.length > 14 ? `${key.slice(0, 10)}••••••${key.slice(-4)}` : "••••••••";
+          keyEl.textContent = window._apiKeyVisible ? key : masked;
+          if (btnToggle) {
+            btnToggle.style.display = "";
+            btnToggle.textContent = window._apiKeyVisible ? "隐藏" : "显示";
+          }
+          if (btnCopy) btnCopy.style.display = "";
+        }
+      }
+      const openBtn = document.getElementById("btnOpenService");
+      if (openBtn && cfg.service_url) {
+        openBtn.href = cfg.service_url;
+        openBtn.textContent = `↗ 打开 Strata 页面 (${cfg.port || 8080})`;
+      }
+      const lanEl = document.getElementById("lanUrlText");
+      if (lanEl && cfg.lan_url) {
+        lanEl.textContent = cfg.host === "127.0.0.1" ? "仅本机监听" : `局域网: ${cfg.lan_url}`;
+      }
+    }
+
+    function toggleApiKeyVisible() {
+      window._apiKeyVisible = !window._apiKeyVisible;
+      updateAccessBar({});
+    }
+
+    async function copyApiKey() {
+      const key = window._apiKey || "";
+      if (!key) return;
+      try {
+        await navigator.clipboard.writeText(key);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = key;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      const btn = document.getElementById("btnCopyKey");
+      if (btn) {
+        const old = btn.textContent;
+        btn.textContent = "✅ 已复制";
+        setTimeout(() => { btn.textContent = old; }, 1600);
+      }
+    }
+
     function fillForm(cfg) {
       if (cfg.gpu_profile) window._gpuProfile = cfg.gpu_profile;
       if (cfg.config_name) window._activeConfigName = cfg.config_name;
       if (cfg.vram_tier) renderVramTierPresets(cfg.vram_tier);
+      updateAccessBar(cfg);
       const gp = window._gpuProfile || {};
       const subEl = document.getElementById("subTitle");
       if (subEl) {

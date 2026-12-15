@@ -640,6 +640,9 @@ def read_config_summary() -> dict[str, Any]:
         vision_mode = "off"
     is_sm75 = bool(GPU_PROFILE.get("is_sm75"))
     default_sm75 = "1" if is_sm75 else "0"
+    cfg_host = str(raw.get("host", "0.0.0.0")).strip() or "0.0.0.0"
+    cfg_port = int(raw.get("port", 8080))
+    open_host = "127.0.0.1" if cfg_host in ("", "0.0.0.0", "::") else cfg_host
     return {
         "config_path": str(CONFIG_PATH),
         "config_name": CONFIG_PATH.name,
@@ -647,6 +650,9 @@ def read_config_summary() -> dict[str, Any]:
         "strata_root": str(STRATA_ROOT),
         "gpu_profile": GPU_PROFILE,
         "vram_tier": _build_vram_tier_recommendation(GPU_PROFILE),
+        "api_key": str(raw.get("api_key", "")).strip(),
+        "service_url": f"http://{open_host}:{cfg_port}/",
+        "lan_url": f"http://{_get_lan_ip()}:{cfg_port}/",
         "kv": _get_arg(args, "--kv", "k8v4" if is_sm75 else "int8"),
         "max_context": int(_get_arg(args, "--max-context", "32768") or 32768),
         "vram_reserve_mib": int(_get_arg(args, "--vram-reserve-mib", "256") or 256),
