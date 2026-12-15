@@ -31,6 +31,12 @@ Strata_tune/
 
 ## 版本更新记录
 
+### v1.5.0 (2026-12-15)
+- **环境路径全自适应（去硬编码）**：移除 `tuner_server.py` 硬编码路径，支持 Strata 直接部署在盘符下级目录（如 `D:\Strata`）时将脚本统一安装于目标目录内、避免污染盘符根目录；`start_strata.ps1`、`tuner_server.py` 与 `bench_eval.py` 全面兼容 `%LOCALAPPDATA%\Strata\launch`、`active_profile.txt` 记忆恢复与 `STRATA_HOME` 路径隔离。
+- **GPU 算力架构自适应**：安装脚本、`start_strata.ps1`、`tuner_server.py` 与前端 UI 均通过 `nvidia-smi` 自动探测显卡型号、`compute_cap` 与显存容量；仅在 Turing（`sm_75`）架构默认启用 `STRATA_SM75_*` 优化开关，在 Ampere / Ada Lovelace（如 RTX 4060 `sm_89`）/ Blackwell 等新架构自动切换通用最优预设且不污染配置。
+- **API Key 鉴权与动态地址适配**：`tuner_server.py` 健康检查与 `bench_eval.py` 压测请求自动读取配置文件中的 `host` 与 `api_key`（`Bearer` 鉴权）。
+- **上下文上限扩展至 1M + 自定义**：调优 UI 将原 128K 硬编码上限扩展为 `8K / 16K / 32K / 64K / 128K / 256K / 512K / 1M` 下拉选项，并在末尾保留「自定义」选项（选中后展开数字输入框）。
+
 ### v1.4.0 (2026-12-15)
 - **Windows 静默后台驻留与开机自启**：新增 `strata_tuner_silent.bat`（基于 `pythonw.exe` 无黑框静默运行 8081+8080，支持 `strata_tuner_silent.bat stop` 一键停止）。
 - **UI 一键开机自启控制**：调优 UI 顶部新增「开机静默自启」开关按钮（免管理员权限在当前用户 Startup 目录创建/清理 `StrataTunerSilent.vbs`），并自动将 `pythonw` 模式日志重定向至 `tuner_service.log`。
@@ -52,4 +58,7 @@ Strata_tune/
 - [x] 增加多配置文件（Profile）切换与新建/另存为预设管理（已在 `v1.2.0` 完成）。
 - [x] 支持将当前调优参数与历史测速结果（TTFT / Prefill / Decode）持久化对比趋势图表（已在 `v1.3.0` 完成）。
 - [x] 探索 Windows 计划任务 / 系统托盘驻留模式，实现开机静默托管启动（已在 `v1.4.0` 完成）。
+- [x] 全面去除路径与显卡架构硬编码，支持多代 NVIDIA GPU 自适应与 1M 上下文配置（已在 `v1.5.0` 完成）。
+- [ ] 根据不同显卡显存容量（8GB / 12GB / 16GB / 24GB+）自动生成分档推荐参数与一键最优预设。
+- [ ] 探索模型目录自动扫描与多卡 / 混合分流参数向导。
 

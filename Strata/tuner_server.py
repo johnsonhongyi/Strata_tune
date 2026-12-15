@@ -27,7 +27,7 @@ def _detect_strata_root() -> Path:
     if env_dir and Path(env_dir).exists():
         return Path(env_dir).resolve()
     here = Path(__file__).resolve().parent
-    for cand in (here, here.parent / "Strata", Path(r"e:\JohnsonProgram\Strata")):
+    for cand in (here, here.parent / "Strata"):
         if (cand / "terminal" / "current" / "strata.py").exists() or (cand / "terminal" / "current" / "bin" / "strata.cmd").exists():
             return cand.resolve()
     return here
@@ -68,6 +68,56 @@ def _get_lan_ip() -> str:
         return "127.0.0.1"
 
 
+def _detect_gpu_profile() -> dict[str, Any]:
+    """自动探测本机 NVIDIA GPU 型号、算力架构与显存容量。"""
+    arch_names = {
+        "7.5": "Turing",
+        "8.0": "Ampere",
+        "8.6": "Ampere",
+        "8.7": "Ampere",
+        "8.9": "Ada Lovelace",
+        "9.0": "Hopper",
+        "10.0": "Blackwell",
+        "12.0": "Blackwell",
+    }
+    try:
+        res = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,compute_cap,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            timeout=3,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            parts = [p.strip() for p in res.stdout.strip().splitlines()[0].split(",")]
+            name = parts[0] if len(parts) >= 1 else "NVIDIA GPU"
+            cap = parts[1] if len(parts) >= 2 else ""
+            vram = int(float(parts[2])) if len(parts) >= 3 else 0
+            arch_tag = f"sm_{cap.replace('.', '')}" if cap else "unknown"
+            family = arch_names.get(cap, "CUDA")
+            return {
+                "ok": True,
+                "name": name,
+                "compute_cap": cap,
+                "arch_tag": arch_tag,
+                "arch_label": f"{family} ({arch_tag})" if cap else family,
+                "vram_total_mib": vram,
+                "is_sm75": cap == "7.5",
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "ok": False,
+        "name": "Unknown GPU",
+        "compute_cap": "",
+        "arch_tag": "unknown",
+        "arch_label": "Unknown",
+        "vram_total_mib": 0,
+        "is_sm75": False,
+    }
+
+
+GPU_PROFILE = _detect_gpu_profile()
 STRATA_ROOT = _detect_strata_root()
 if sys.stdout is None or sys.stderr is None:
     _log_f = (STRATA_ROOT / "tuner_service.log").open("a", encoding="utf-8", errors="replace")
@@ -279,16 +329,21 @@ def read_config_summary() -> dict[str, Any]:
         vision_mode = "gpu" if vis.get("gpu") else "cpu"
     else:
         vision_mode = "off"
+    is_sm75 = bool(GPU_PROFILE.get("is_sm75"))
+    default_sm75 = "1" if is_sm75 else "0"
     return {
         "config_path": str(CONFIG_PATH),
+        "config_name": CONFIG_PATH.name,
+        "model_name": str(raw.get("model_name", CONFIG_PATH.stem)),
         "strata_root": str(STRATA_ROOT),
-        "kv": _get_arg(args, "--kv", "k8v4"),
+        "gpu_profile": GPU_PROFILE,
+        "kv": _get_arg(args, "--kv", "k8v4" if is_sm75 else "int8"),
         "max_context": int(_get_arg(args, "--max-context", "32768") or 32768),
         "vram_reserve_mib": int(_get_arg(args, "--vram-reserve-mib", "256") or 256),
         "ram_keep_gib": int(env.get("STRATA_RAM_KEEP_GIB", "4") or 4),
         "ple_io": _get_arg(args, "--ple-io", "direct"),
         "spec": int(_get_arg(args, "--spec", "3") or 3),
-        "prefill": _get_arg(args, "--prefill", "4096"),
+        "prefill": _get_arg(args, "--prefill", "4096" if is_sm75 else "auto"),
         "prefill_cpu_share": str(env.get("STRATA_PREFILL_CPU_SHARE", "auto")),
         "pcie_frac": _get_arg(args, "--pcie-frac", "auto"),
         "vision_mode": vision_mode,
@@ -300,13 +355,13 @@ def read_config_summary() -> dict[str, Any]:
         "port": int(raw.get("port", 8080)),
         "effort": str(raw.get("effort", "high")),
         "thinking": str(raw.get("thinking", "on")),
-        "sm75_perf": env.get("STRATA_SM75_PERF", "1") == "1",
-        "bf16_tc": env.get("STRATA_BF16_TC", "1") == "1",
-        "select_simt": env.get("STRATA_SELECT_SIMT", "1") == "1",
+        "sm75_perf": env.get("STRATA_SM75_PERF", default_sm75) == "1",
+        "bf16_tc": env.get("STRATA_BF16_TC", default_sm75) == "1",
+        "select_simt": env.get("STRATA_SELECT_SIMT", default_sm75) == "1",
         "adapt_overlap": env.get("STRATA_ADAPT_OVERLAP", "1") == "1",
-        "pf_fused_sm75": env.get("STRATA_PF_FUSED_SM75", "1") == "1",
-        "tc_sm75": env.get("STRATA_TC_SM75", "1") == "1",
-        "qsa_k8v4_tc": env.get("STRATA_QSA_K8V4_TC", "1") == "1",
+        "pf_fused_sm75": env.get("STRATA_PF_FUSED_SM75", default_sm75) == "1",
+        "tc_sm75": env.get("STRATA_TC_SM75", default_sm75) == "1",
+        "qsa_k8v4_tc": env.get("STRATA_QSA_K8V4_TC", default_sm75) == "1",
         "raw_args": " ".join(args),
     }
 
@@ -334,12 +389,13 @@ def write_config_summary(payload: dict[str, Any]) -> dict[str, Any]:
 
         vision_mode = str(payload.get("vision_mode", "off"))
         args = [x for x in args if x != "--vision"]
+        prev_vision = raw.get("vision") if isinstance(raw.get("vision"), dict) else {}
         if vision_mode in ("cpu", "gpu"):
             v_exe, v_mmproj = _find_vision_assets(args)
             v_model = _get_arg(args, "--native") or _get_arg(args, "--model") or _get_arg(args, "--native-dense-gguf")
             if v_exe and v_mmproj and v_model:
                 args.append("--vision")
-                raw["vision"] = {
+                vis_obj: dict[str, Any] = {
                     "exe": v_exe,
                     "mmproj": v_mmproj,
                     "model": v_model,
@@ -347,19 +403,28 @@ def write_config_summary(payload: dict[str, Any]) -> dict[str, Any]:
                     "elastic": vision_mode == "gpu",
                     "max_tokens": 1024 if vision_mode == "gpu" else 300,
                 }
+                if "threads" in prev_vision:
+                    vis_obj["threads"] = prev_vision["threads"]
+                raw["vision"] = vis_obj
         else:
             raw.pop("vision", None)
 
+        is_sm75 = bool(GPU_PROFILE.get("is_sm75"))
         env["STRATA_RAM_KEEP_GIB"] = str(int(payload.get("ram_keep_gib", 4)))
         env["STRATA_PREFILL_CPU_SHARE"] = str(payload.get("prefill_cpu_share", "auto"))
-        env["STRATA_SM75_PERF"] = "1" if payload.get("sm75_perf", True) else "0"
-        env["STRATA_BF16_TC"] = "1" if payload.get("bf16_tc", True) else "0"
-        env["STRATA_SELECT_SIMT"] = "1" if payload.get("select_simt", True) else "0"
         env["STRATA_ADAPT_OVERLAP"] = "1" if payload.get("adapt_overlap", True) else "0"
-        env["STRATA_PF_FUSED_SM75"] = "1" if payload.get("pf_fused_sm75", True) else "0"
-        env["STRATA_TC_SM75"] = "1" if payload.get("tc_sm75", True) else "0"
-        if kv == "k8v4" or payload.get("qsa_k8v4_tc", True):
-            env["STRATA_QSA_K8V4_TC"] = "1" if payload.get("qsa_k8v4_tc", True) else "0"
+        for json_key, env_key in (
+            ("sm75_perf", "STRATA_SM75_PERF"),
+            ("bf16_tc", "STRATA_BF16_TC"),
+            ("select_simt", "STRATA_SELECT_SIMT"),
+            ("pf_fused_sm75", "STRATA_PF_FUSED_SM75"),
+            ("tc_sm75", "STRATA_TC_SM75"),
+        ):
+            val = payload.get(json_key)
+            if is_sm75 or val is True or env_key in env:
+                env[env_key] = "1" if val else "0"
+        if kv == "k8v4" or payload.get("qsa_k8v4_tc") is True or "STRATA_QSA_K8V4_TC" in env:
+            env["STRATA_QSA_K8V4_TC"] = "1" if payload.get("qsa_k8v4_tc", is_sm75) else "0"
 
         raw["args"] = args
         raw["args_written"] = list(args)
@@ -472,9 +537,15 @@ def query_hardware_status() -> dict[str, Any]:
     service_online = False
     model_id = ""
     try:
-        cfg = read_config_summary()
-        port = cfg.get("port", 8080)
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=1.5) as resp:
+        raw_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        port = int(raw_cfg.get("port", 8080))
+        cfg_host = str(raw_cfg.get("host", "127.0.0.1")).strip()
+        probe_host = "127.0.0.1" if cfg_host in ("", "0.0.0.0", "::") else cfg_host
+        headers = {}
+        if raw_cfg.get("api_key"):
+            headers["Authorization"] = f"Bearer {raw_cfg['api_key']}"
+        req = urllib.request.Request(f"http://{probe_host}:{port}/v1/models", headers=headers)
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             items = data.get("data") or []
             if items:
@@ -560,7 +631,8 @@ def start_strata_service() -> dict[str, Any]:
 
     env = os.environ.copy()
     env["STRATA_DATA_DIR"] = str(STRATA_ROOT)
-    env["STRATA_HOME"] = str(STRATA_ROOT.parent / "StrataHome")
+    is_drive_root = len(STRATA_ROOT.parent.parts) <= 1
+    env["STRATA_HOME"] = str((STRATA_ROOT if is_drive_root else STRATA_ROOT.parent) / "StrataHome")
     local_app = STRATA_ROOT / "LocalAppData"
     if local_app.exists():
         env["LOCALAPPDATA"] = str(local_app)
@@ -575,10 +647,17 @@ def start_strata_service() -> dict[str, Any]:
         vis_txt = f"{'gpu (elastic)' if vis_obj.get('gpu') else 'cpu (0 VRAM)'}, max_tokens={vis_obj.get('max_tokens')}"
     else:
         vis_txt = "off"
+    gpu_desc = f"{GPU_PROFILE.get('name', 'Unknown')} ({GPU_PROFILE.get('arch_label', 'Unknown')}, {GPU_PROFILE.get('vram_total_mib', 0)} MiB)"
+    kernel_line = (
+        f"  20系内核开关 : SM75_PERF={int(cfg['sm75_perf'])}, BF16_TC={int(cfg['bf16_tc'])}, ADAPT_OVERLAP={int(cfg['adapt_overlap'])}, PF_FUSED_SM75={int(cfg['pf_fused_sm75'])}"
+        if (GPU_PROFILE.get("is_sm75") or cfg["sm75_perf"])
+        else f"  通用内核开关 : ADAPT_OVERLAP={int(cfg['adapt_overlap'])}, BF16_TC={int(cfg['bf16_tc'])}"
+    )
     banner_lines = [
         "============================================================",
-        f" Strata ({raw_cfg.get('model_name', 'qwen4-35b-a3b-compact')} · UI 统一托管启动)",
+        f" Strata ({raw_cfg.get('model_name', CONFIG_PATH.stem)} · UI 统一托管启动)",
         "------------------------------------------------------------",
+        f"  目标显卡     : {gpu_desc}",
         f"  部署目录     : {STRATA_ROOT}",
         f"  配置文件     : {CONFIG_PATH}",
         f"  KV 精度      : {cfg['kv']}  (QSA_K8V4_TC={1 if cfg['qsa_k8v4_tc'] else 0})",
@@ -588,7 +667,7 @@ def start_strata_service() -> dict[str, Any]:
         f"  异步专家交换 : adapt-async={cfg['adapt_async']}, every={cfg['adapt_every']}, swaps={cfg['adapt_swaps']}, decay={cfg['adapt_decay']}",
         f"  图像与分流   : vision={vis_txt}  | pcie-frac={cfg['pcie_frac']}",
         f"  思考模式     : thinking={cfg['thinking']}, effort={cfg['effort']}",
-        f"  20系内核开关 : SM75_PERF={int(cfg['sm75_perf'])}, BF16_TC={int(cfg['bf16_tc'])}, ADAPT_OVERLAP={int(cfg['adapt_overlap'])}, PF_FUSED_SM75={int(cfg['pf_fused_sm75'])}",
+        kernel_line,
         f"  服务监听     : http://{host}:{port}  (局域网: http://{lan_ip}:{port})",
         "============================================================",
     ]

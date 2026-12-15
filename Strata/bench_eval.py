@@ -15,47 +15,61 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 
-def _detect_runtime() -> tuple[str, str, Path]:
-    """从环境变量或相对目录的 launch/*.json 自动读取 API URL、模型 ID 与日志路径。"""
+def _build_runtime(cfg_path: Path) -> tuple[str, str, Path, str]:
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    port = int(cfg.get("port", 8080))
+    cfg_host = str(cfg.get("host", "127.0.0.1")).strip()
+    probe_host = "127.0.0.1" if cfg_host in ("", "0.0.0.0", "::") else cfg_host
+    model_id = str(cfg.get("model_name", cfg_path.stem))
+    log_path = Path(cfg["log"]) if cfg.get("log") else cfg_path.with_suffix(".engine.log")
+    api_key = str(cfg.get("api_key", "")).strip()
+    return f"http://{probe_host}:{port}/v1/chat/completions", model_id, log_path, api_key
+
+
+def _detect_runtime() -> tuple[str, str, Path, str]:
+    """从环境变量或相对/系统目录的 launch/*.json 自动读取 API URL、模型 ID、日志路径与 API Key。"""
     active_cfg = os.environ.get("STRATA_ACTIVE_CONFIG", "").strip()
     if active_cfg and Path(active_cfg).is_file():
-        cfg_path = Path(active_cfg)
-        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-        port = int(cfg.get("port", 8080))
-        model_id = str(cfg.get("model_name", "qwen4-35b-a3b-compact"))
-        log_path = Path(cfg["log"]) if cfg.get("log") else cfg_path.with_suffix(".engine.log")
-        return f"http://127.0.0.1:{port}/v1/chat/completions", model_id, log_path
+        return _build_runtime(Path(active_cfg))
     here = Path(__file__).resolve().parent
     roots = [
         Path(os.environ["STRATA_DATA_DIR"]) if os.environ.get("STRATA_DATA_DIR") else None,
         here,
         here.parent / "Strata",
     ]
+    last_name = ""
     for r in roots:
-        if not r or not r.exists():
-            continue
-        ldir = r / "LocalAppData" / "Strata" / "launch"
+        if r and (r / "active_profile.txt").is_file():
+            last_name = (r / "active_profile.txt").read_text(encoding="utf-8").strip()
+            if last_name:
+                break
+    launch_dirs: list[Path] = []
+    for r in roots:
+        if r and r.exists():
+            launch_dirs.append(r / "LocalAppData" / "Strata" / "launch")
+    if os.environ.get("LOCALAPPDATA"):
+        launch_dirs.append(Path(os.environ["LOCALAPPDATA"]) / "Strata" / "launch")
+    for ldir in launch_dirs:
         if not ldir.exists():
             continue
+        if last_name and (ldir / last_name).is_file():
+            return _build_runtime(ldir / last_name)
         jsons = sorted(
             p for p in ldir.glob("*.json")
             if not p.name.endswith(".choices.json") and not p.name.endswith(".tmp")
         )
         if jsons:
             cfg_path = next((p for p in jsons if p.name.startswith("compact-")), jsons[0])
-            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-            port = int(cfg.get("port", 8080))
-            model_id = str(cfg.get("model_name", "qwen4-35b-a3b-compact"))
-            log_path = Path(cfg["log"]) if cfg.get("log") else cfg_path.with_suffix(".engine.log")
-            return f"http://127.0.0.1:{port}/v1/chat/completions", model_id, log_path
+            return _build_runtime(cfg_path)
     return (
         "http://127.0.0.1:8080/v1/chat/completions",
         "qwen4-35b-a3b-compact",
         here / "LocalAppData" / "Strata" / "launch" / "compact-32k.engine.log",
+        "",
     )
 
 
-API_URL, MODEL_ID, LOG_PATH = _detect_runtime()
+API_URL, MODEL_ID, LOG_PATH, API_KEY = _detect_runtime()
 
 
 def run_stream_request(
@@ -75,10 +89,13 @@ def run_stream_request(
         "chat_template_kwargs": {"enable_thinking": enable_thinking},
     }
     data = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if API_KEY:
+        headers["Authorization"] = f"Bearer {API_KEY}"
     req = urllib.request.Request(
         API_URL,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
 

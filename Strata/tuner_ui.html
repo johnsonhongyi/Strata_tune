@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Strata 性能调优 · 对齐 Basalt (RTX 20 系 / sm_75)</title>
+  <title>Strata 性能调优 · 自适应控制台</title>
   <style>
     :root {
       --bg: #101217;
@@ -233,7 +233,7 @@
     <div class="header">
       <div>
         <h1>Strata 性能调优</h1>
-        <div class="sub">对齐 Basalt 调优方式 · 适配 RTX 2070 Max-Q (sm_75) · 保存后写入 compact-32k.json 并支持一键重启测试</div>
+        <div class="sub" id="subTitle">自适应显卡与模型配置 · 正在探测硬件与配置文件...</div>
       </div>
       <div style="display:flex;gap:8px;align-items:center;">
         <button class="btn-ghost" id="btnAutostart" onclick="toggleAutostart()">开机静默自启: 检测中</button>
@@ -300,13 +300,18 @@
         <div class="field-row">
           <div class="field-label">上下文上限</div>
           <div class="input-wrap">
-            <select id="max_context" onchange="updateAdvice()">
+            <select id="max_context_preset" onchange="onMaxContextPresetChange()">
               <option value="8192">8K (8192)</option>
               <option value="16384">16K (16384 · 省显存)</option>
-              <option value="32768">32K (32768 · 推荐)</option>
+              <option value="32768">32K (32768 · 均衡)</option>
               <option value="65536">64K (65536)</option>
               <option value="131072">128K (131072)</option>
+              <option value="262144">256K (262144)</option>
+              <option value="524288">512K (524288)</option>
+              <option value="1048576">1M (1048576)</option>
+              <option value="custom">自定义</option>
             </select>
+            <input type="number" id="max_context" min="1024" step="1024" onchange="onMaxContextInputChange()" style="max-width:130px; display:none;" placeholder="输入 token 数" />
           </div>
         </div>
         <div class="field-row">
@@ -452,7 +457,7 @@
     </div>
 
     <div class="card adv-panel" id="advPanel">
-      <div class="card-title">高级：RTX 20 系 (sm_75) 内核与重叠开关</div>
+      <div class="card-title" id="advTitle">高级：GPU 内核与重叠开关</div>
       <div class="chk-grid">
         <label class="chk-item"><input type="checkbox" id="sm75_perf" /> STRATA_SM75_PERF (20系核心优化)</label>
         <label class="chk-item"><input type="checkbox" id="bf16_tc" /> STRATA_BF16_TC (FP16 Tensor Core)</label>
@@ -524,11 +529,55 @@
       document.getElementById("btnToggleAdv").textContent = el.classList.contains("open") ? "收起高级 ‹" : "高级参数 ›";
     }
 
+    function syncMaxContextUI() {
+      const inp = document.getElementById("max_context");
+      const sel = document.getElementById("max_context_preset");
+      if (!inp || !sel) return;
+      const val = String(inp.value || "32768");
+      const hasOpt = Array.from(sel.options).some(o => o.value === val && o.value !== "custom");
+      sel.value = hasOpt ? val : "custom";
+      inp.style.display = sel.value === "custom" ? "" : "none";
+    }
+
+    function onMaxContextPresetChange() {
+      const sel = document.getElementById("max_context_preset");
+      const inp = document.getElementById("max_context");
+      if (sel.value === "custom") {
+        inp.style.display = "";
+        inp.focus();
+      } else {
+        inp.value = sel.value;
+        inp.style.display = "none";
+        updateAdvice();
+      }
+    }
+
+    function onMaxContextInputChange() {
+      syncMaxContextUI();
+      updateAdvice();
+    }
+
     function fillForm(cfg) {
+      if (cfg.gpu_profile) window._gpuProfile = cfg.gpu_profile;
+      if (cfg.config_name) window._activeConfigName = cfg.config_name;
+      const gp = window._gpuProfile || {};
+      const subEl = document.getElementById("subTitle");
+      if (subEl) {
+        const gpuText = gp.name ? `${gp.name} (${gp.arch_label || gp.arch_tag || ""})` : "自动探测显卡";
+        const cfgText = window._activeConfigName || "当前配置";
+        subEl.textContent = `自适应调优 · 硬件: ${gpuText} · 当前配置: ${cfgText} · 保存后支持一键重启测试`;
+      }
+      const advEl = document.getElementById("advTitle");
+      if (advEl) {
+        advEl.textContent = gp.is_sm75
+          ? "高级：RTX 20 系 (sm_75) 内核与重叠开关"
+          : `高级：GPU 内核与重叠开关（当前 ${gp.arch_label || "非 sm_75"}，无需开启 sm_75 专属开关）`;
+      }
       for (const k of ["kv", "max_context", "vram_reserve_mib", "ram_keep_gib", "ple_io", "spec", "prefill", "prefill_cpu_share", "pcie_frac", "vision_mode", "host", "port", "effort", "thinking", "adapt_async", "adapt_every", "adapt_swaps", "adapt_decay"]) {
         const el = document.getElementById(k);
         if (el && cfg[k] !== undefined) el.value = String(cfg[k]);
       }
+      syncMaxContextUI();
       for (const k of ["sm75_perf", "bf16_tc", "select_simt", "adapt_overlap", "pf_fused_sm75", "qsa_k8v4_tc"]) {
         const el = document.getElementById(k);
         if (el) el.checked = !!cfg[k];
@@ -568,7 +617,19 @@
 
     function applyPresetValue(name) {
       if (!PRESETS[name]) return;
-      fillForm(PRESETS[name]);
+      const preset = { ...PRESETS[name] };
+      const gp = window._gpuProfile || {};
+      if (gp.ok && !gp.is_sm75) {
+        preset.sm75_perf = false;
+        preset.bf16_tc = false;
+        preset.select_simt = false;
+        preset.pf_fused_sm75 = false;
+        preset.tc_sm75 = false;
+        preset.qsa_k8v4_tc = false;
+        preset.prefill = "auto";
+        if (name === "golden_512") preset.kv = "int8";
+      }
+      fillForm(preset);
       document.getElementById("presetSelect").value = name;
     }
 
@@ -870,8 +931,9 @@
         body: JSON.stringify(collectForm())
       });
       const data = await res.json();
+      const targetName = window._activeConfigName || "当前配置文件";
       document.getElementById("logBox").textContent = data.ok
-        ? "✅ 配置已写入 compact-32k.json！生效方式：点击「保存并重启 Strata」。"
+        ? `✅ 配置已写入 ${targetName}！生效方式：点击「保存并启动 / 重启 Strata」。`
         : "❌ 保存失败: " + data.error;
     }
 
