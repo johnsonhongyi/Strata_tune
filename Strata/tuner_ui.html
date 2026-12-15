@@ -464,13 +464,18 @@
     <div class="footer">
       <button class="btn-secondary" onclick="applyPresetValue('golden_512')">恢复黄金默认</button>
       <div class="btn-row">
+        <button class="btn-secondary" style="border-color:rgba(248,113,113,0.45);color:var(--red)" onclick="stopStrata()">停止模型</button>
         <button class="btn-secondary" onclick="saveOnly()">仅保存配置</button>
         <button class="btn-secondary" onclick="runBench()">测试配置文件 (测速)</button>
-        <button class="btn-primary" onclick="saveAndRestart()">保存并重启 Strata</button>
+        <button class="btn-primary" onclick="saveAndRestart()">保存并启动 / 重启 Strata</button>
       </div>
     </div>
 
-    <div class="log-box" id="logBox">就绪：修改任意参数后可点击「仅保存配置」、「保存并重启 Strata」或「测试配置文件」。</div>
+    <div style="display:flex;gap:8px;margin-top:12px;">
+      <button class="btn-ghost" id="tabConsole" style="border-color:var(--gold);color:var(--gold)" onclick="switchLogTab('console')">控制台实时日志 (托管)</button>
+      <button class="btn-ghost" id="tabBench" onclick="switchLogTab('bench')">性能测速输出</button>
+    </div>
+    <div class="log-box" id="logBox" style="margin-top:6px;">就绪：由当前控制台统一托管 Strata 启停，修改参数后可一键启动/重启或测速。</div>
   </div>
 
   <script>
@@ -577,6 +582,24 @@
         `· WDDM 红线：建议保留 ≥ 256 MiB（核显输出）或 ≥ 512 MiB（双屏输出），低于红线将导致 Decode 跌至 5–7 tok/s。`;
     }
 
+    let _activeLogTab = "console";
+    let _lastConsole = "";
+    let _lastBench = "";
+
+    function switchLogTab(tab) {
+      _activeLogTab = tab;
+      document.getElementById("tabConsole").style.borderColor = tab === "console" ? "var(--gold)" : "var(--border)";
+      document.getElementById("tabConsole").style.color = tab === "console" ? "var(--gold)" : "var(--text)";
+      document.getElementById("tabBench").style.borderColor = tab === "bench" ? "var(--gold)" : "var(--border)";
+      document.getElementById("tabBench").style.color = tab === "bench" ? "var(--gold)" : "var(--text)";
+      const box = document.getElementById("logBox");
+      const content = tab === "console" ? (_lastConsole || "暂无托管进程日志，点击「保存并启动 / 重启 Strata」将在此实时显示。") : (_lastBench || "暂无测速记录，点击「测试配置文件 (测速)」即可运行。");
+      if (box.textContent !== content) {
+        box.textContent = content;
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
     async function refreshStatus() {
       try {
         // 若用户正在鼠标选中页面文本，跳过本轮 DOM 覆盖以防打断复制
@@ -589,10 +612,10 @@
         const txt = document.getElementById("srvText");
         if (st.service_online) {
           dot.className = "dot on";
-          txt.textContent = `Strata 在线 (${st.model_id})`;
+          txt.textContent = `Strata 在线 (${st.model_id})${data.managed_alive ? " · UI托管" : " · 外部启动"}`;
         } else {
           dot.className = "dot off";
-          txt.textContent = "Strata 离线 / 加载中";
+          txt.textContent = data.managed_alive ? "Strata 启动加载中... (UI托管)" : "Strata 已停止 / 离线";
         }
         const g = st.gpu;
         if (g && g.ok) {
@@ -623,12 +646,13 @@
             wBtn.style.display = "none";
           }
         }
-        if (data.bench && (data.bench.running || data.bench.output)) {
-          const box = document.getElementById("logBox");
-          if (box.textContent !== data.bench.output) {
-            box.textContent = data.bench.output;
-            box.scrollTop = box.scrollHeight;
-          }
+        if (data.console_logs !== undefined) _lastConsole = data.console_logs;
+        if (data.bench && (data.bench.running || data.bench.output)) _lastBench = data.bench.output;
+        const box = document.getElementById("logBox");
+        const desired = _activeLogTab === "console" ? _lastConsole : _lastBench;
+        if (desired && box.textContent !== desired) {
+          box.textContent = desired;
+          box.scrollTop = box.scrollHeight;
         }
         return data;
       } catch (e) {
@@ -655,18 +679,28 @@
         : "❌ 保存失败: " + data.error;
     }
 
+    async function stopStrata() {
+      switchLogTab("console");
+      document.getElementById("logBox").textContent = "正在停止 Strata 服务并释放显存...";
+      const res = await fetch("/api/stop", { method: "POST" });
+      const data = await res.json();
+      document.getElementById("logBox").textContent = data.ok ? "✅ " + data.message : "❌ 停止失败: " + data.error;
+    }
+
     async function saveAndRestart() {
-      document.getElementById("logBox").textContent = "正在写入配置并重启 Strata 服务，模型加载约需 15–25 秒...";
+      switchLogTab("console");
+      document.getElementById("logBox").textContent = "正在写入配置并以统一托管模式启动 Strata，加载日志将在此实时滚动...";
       const res = await fetch("/api/restart", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(collectForm())
       });
       const data = await res.json();
-      document.getElementById("logBox").textContent = data.ok ? "✅ " + data.message : "❌ 重启失败: " + data.error;
+      if (!data.ok) document.getElementById("logBox").textContent = "❌ 启动失败: " + data.error;
     }
 
     async function runBench() {
+      switchLogTab("bench");
       const res = await fetch("/api/bench", { method: "POST" });
       const data = await res.json();
       if (!data.ok) {

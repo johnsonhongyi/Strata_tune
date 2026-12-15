@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import urllib.request
+from collections import deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -73,6 +74,9 @@ HTML_PATH = Path(__file__).resolve().parent / "tuner_ui.html"
 
 _STATE_LOCK = threading.Lock()
 _BENCH_STATE: dict[str, Any] = {"running": False, "output": "", "ok": None}
+_PROC_LOCK = threading.Lock()
+_MANAGED_PROC: subprocess.Popen[str] | None = None
+_LOG_RING: deque[str] = deque(maxlen=250)
 
 
 def _get_arg(args: list[str], flag: str, default: str = "") -> str:
@@ -374,17 +378,52 @@ def query_hardware_status() -> dict[str, Any]:
     }
 
 
-def restart_strata_service() -> dict[str, Any]:
-    cfg = read_config_summary()
-    port = int(cfg.get("port", 8080))
-    host = str(cfg.get("host", "0.0.0.0"))
-
+def _kill_all_strata() -> None:
+    """清理所有托管及外部残留的 Strata 推理/视觉进程，避免端口冲突。"""
+    global _MANAGED_PROC
+    with _PROC_LOCK:
+        if _MANAGED_PROC is not None and _MANAGED_PROC.poll() is None:
+            try:
+                _MANAGED_PROC.terminate()
+                _MANAGED_PROC.wait(timeout=3)
+            except Exception:  # noqa: BLE001
+                pass
+        _MANAGED_PROC = None
     ps_kill = (
         "Get-CimInstance Win32_Process | "
-        "Where-Object { ($_.Name -eq 'strata.exe') -or ($_.CommandLine -match 'strata.*serve') } | "
+        "Where-Object { ($_.Name -in @('strata.exe','strata-vision.exe')) -or ($_.CommandLine -match 'strata.*serve') } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     subprocess.run(["powershell", "-NoProfile", "-Command", ps_kill], capture_output=True, timeout=10)
+
+
+def _stream_reader(proc: subprocess.Popen[str]) -> None:
+    """后台持续读取托管 Strata 进程的输出并写入环形日志缓冲。"""
+    if proc.stdout is None:
+        return
+    try:
+        for line in proc.stdout:
+            clean = line.rstrip("\r\n")
+            if clean:
+                _LOG_RING.append(clean)
+    except Exception as exc:  # noqa: BLE001
+        _LOG_RING.append(f"[tuner] 日志流读取结束: {exc}")
+
+
+def stop_strata_service() -> dict[str, Any]:
+    """停止当前运行中的 Strata 模型服务。"""
+    _kill_all_strata()
+    _LOG_RING.append("[tuner] Strata 服务已停止。")
+    return {"ok": True, "message": "Strata 服务已停止，显存与端口已释放。"}
+
+
+def start_strata_service() -> dict[str, Any]:
+    """清理冲突进程并以统一托管模式启动 Strata，实时捕获控制台日志。"""
+    global _MANAGED_PROC
+    _kill_all_strata()
+    cfg = read_config_summary()
+    port = int(cfg.get("port", 8080))
+    host = str(cfg.get("host", "0.0.0.0"))
 
     env = os.environ.copy()
     env["STRATA_DATA_DIR"] = str(STRATA_ROOT)
@@ -393,14 +432,31 @@ def restart_strata_service() -> dict[str, Any]:
     if local_app.exists():
         env["LOCALAPPDATA"] = str(local_app)
     env["PATH"] = f"{STRATA_ROOT / 'terminal' / 'current' / 'bin'};{env.get('PATH', '')}"
+    env["PYTHONIOENCODING"] = "utf-8"
 
-    creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
-    subprocess.Popen(
+    _LOG_RING.clear()
+    _LOG_RING.append(f"[tuner] 正在启动 Strata ({host}:{port}, kv={cfg['kv']}, vram_reserve={cfg['vram_reserve_mib']} MiB, vision={cfg['vision_mode']})...")
+
+    proc = subprocess.Popen(
         [str(STRATA_BIN), "serve", "--profile", str(CONFIG_PATH), "--host", host, "--port", str(port)],
         env=env,
-        creationflags=creationflags,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    return {"ok": True, "message": f"Strata 服务已按新配置重启（{host}:{port}），模型加载约需 15-25 秒。"}
+    with _PROC_LOCK:
+        _MANAGED_PROC = proc
+    threading.Thread(target=_stream_reader, args=(proc,), daemon=True).start()
+    return {"ok": True, "message": f"Strata 服务已由控制台统一托管启动（{host}:{port}），模型加载约需 15-25 秒。"}
+
+
+def restart_strata_service() -> dict[str, Any]:
+    """停止现有 Strata 推理进程并按最新配置文件以托管模式重启。"""
+    return start_strata_service()
 
 
 def _run_bench_worker() -> None:
@@ -450,12 +506,15 @@ class TunerHandler(BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
         if self.path == "/api/state":
+            managed_alive = _MANAGED_PROC is not None and _MANAGED_PROC.poll() is None
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "config": read_config_summary(),
                     "status": query_hardware_status(),
                     "bench": dict(_BENCH_STATE),
+                    "managed_alive": managed_alive,
+                    "console_logs": "\n".join(_LOG_RING),
                 },
             )
             return
@@ -467,6 +526,17 @@ class TunerHandler(BaseHTTPRequestHandler):
                 payload = self._read_json()
                 saved = write_config_summary(payload)
                 self._send_json(HTTPStatus.OK, {"ok": True, "config": saved})
+                return
+            if self.path == "/api/stop":
+                res = stop_strata_service()
+                self._send_json(HTTPStatus.OK, res)
+                return
+            if self.path == "/api/start":
+                payload = self._read_json()
+                if payload:
+                    write_config_summary(payload)
+                res = start_strata_service()
+                self._send_json(HTTPStatus.OK, res)
                 return
             if self.path == "/api/restart":
                 payload = self._read_json()
@@ -495,20 +565,24 @@ class TunerHandler(BaseHTTPRequestHandler):
 
 def main() -> int:
     port = 8081
+    autostart = "--autostart" in sys.argv[1:]
     for a in sys.argv[1:]:
         if a.isdigit():
             port = int(a)
             break
     lan_ip = _get_lan_ip()
     server = ThreadingHTTPServer(("0.0.0.0", port), TunerHandler)
-    print(f"Strata 性能调优 UI 已启动: http://127.0.0.1:{port} (局域网: http://{lan_ip}:{port})")
+    print(f"Strata 统一调优控制台已启动: http://127.0.0.1:{port} (局域网: http://{lan_ip}:{port})")
     print(f"自动匹配 Strata 根目录: {STRATA_ROOT}")
     print(f"自动匹配配置文件: {CONFIG_PATH}")
+    if autostart:
+        start_strata_service()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        _kill_all_strata()
         server.server_close()
     return 0
 
