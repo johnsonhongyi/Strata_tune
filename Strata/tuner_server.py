@@ -436,7 +436,31 @@ def start_strata_service() -> dict[str, Any]:
     env["PYTHONIOENCODING"] = "utf-8"
 
     _LOG_RING.clear()
-    _LOG_RING.append(f"[tuner] 正在启动 Strata ({host}:{port}, kv={cfg['kv']}, vram_reserve={cfg['vram_reserve_mib']} MiB, vision={cfg['vision_mode']})...")
+    lan_ip = _get_lan_ip()
+    raw_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    vis_obj = raw_cfg.get("vision") or {}
+    if isinstance(vis_obj, dict) and vis_obj.get("mmproj"):
+        vis_txt = f"{'gpu (elastic)' if vis_obj.get('gpu') else 'cpu (0 VRAM)'}, max_tokens={vis_obj.get('max_tokens')}"
+    else:
+        vis_txt = "off"
+    banner_lines = [
+        "============================================================",
+        f" Strata ({raw_cfg.get('model_name', 'qwen4-35b-a3b-compact')} · UI 统一托管启动)",
+        "------------------------------------------------------------",
+        f"  部署目录     : {STRATA_ROOT}",
+        f"  配置文件     : {CONFIG_PATH}",
+        f"  KV 精度      : {cfg['kv']}  (QSA_K8V4_TC={1 if cfg['qsa_k8v4_tc'] else 0})",
+        f"  上下文上限   : {cfg['max_context']}  | Prefill 分块: {cfg['prefill']}",
+        f"  显存预留     : {cfg['vram_reserve_mib']} MiB  | 内存保留: {cfg['ram_keep_gib']} GiB",
+        f"  PLE I/O      : {cfg['ple_io']}  | 投机解码 (--spec): {cfg['spec']}",
+        f"  异步专家交换 : adapt-async={cfg['adapt_async']}, every={cfg['adapt_every']}, swaps={cfg['adapt_swaps']}, decay={cfg['adapt_decay']}",
+        f"  图像与分流   : vision={vis_txt}  | pcie-frac={cfg['pcie_frac']}",
+        f"  思考模式     : thinking={cfg['thinking']}, effort={cfg['effort']}",
+        f"  20系内核开关 : SM75_PERF={int(cfg['sm75_perf'])}, BF16_TC={int(cfg['bf16_tc'])}, ADAPT_OVERLAP={int(cfg['adapt_overlap'])}, PF_FUSED_SM75={int(cfg['pf_fused_sm75'])}",
+        f"  服务监听     : http://{host}:{port}  (局域网: http://{lan_ip}:{port})",
+        "============================================================",
+    ]
+    _LOG_RING.extend(banner_lines)
 
     proc = subprocess.Popen(
         [str(PYTHON_EXE), "-u", str(STRATA_PY), "serve", "--profile", str(CONFIG_PATH), "--host", host, "--port", str(port)],
