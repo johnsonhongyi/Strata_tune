@@ -265,6 +265,13 @@
     </div>
 
     <div class="card card-highlight">
+      <div class="field-row" style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border);">
+        <div class="field-label" style="color:var(--gold);font-weight:600">当前模型 (Model)</div>
+        <div class="input-wrap">
+          <select id="modelSelect" onchange="selectModel()" style="max-width:420px;"></select>
+          <span class="field-hint" id="modelHint">自动扫描已下载/已准备模型包</span>
+        </div>
+      </div>
       <div class="field-row" style="margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border);">
         <div class="field-label" style="color:var(--gold);font-weight:600">配置文件 (Profile)</div>
         <div class="input-wrap">
@@ -882,6 +889,43 @@
       renderHistory([]);
     }
 
+    function renderModels(models) {
+      const sel = document.getElementById("modelSelect");
+      if (!sel || !Array.isArray(models)) return;
+      const sig = models.map(m => `${m.id}:${m.active ? 1 : 0}`).join("|");
+      if (sel.dataset.sig === sig) return;
+      sel.dataset.sig = sig;
+      sel.innerHTML = "";
+      for (const m of models) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.textContent = m.label;
+        if (m.active) opt.selected = true;
+        sel.appendChild(opt);
+      }
+      const hint = document.getElementById("modelHint");
+      if (hint) hint.textContent = `共发现 ${models.length} 个可用模型`;
+    }
+
+    async function selectModel() {
+      const id = document.getElementById("modelSelect").value;
+      if (!id) return;
+      const res = await fetch("/api/models/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        fillForm(data.config);
+        renderProfiles(data.profiles, data.active_profile);
+        renderModels(data.models);
+        document.getElementById("logBox").textContent = `✅ 已切换模型配置: ${data.config.model_name} (${data.active_profile})，点击「保存并启动 / 重启 Strata」即可加载该模型。`;
+      } else {
+        document.getElementById("logBox").textContent = "❌ 切换模型失败: " + (data.error || "未知错误");
+      }
+    }
+
     function renderProfiles(profiles, activeName) {
       const sel = document.getElementById("profileSelect");
       if (!sel || !Array.isArray(profiles)) return;
@@ -979,6 +1023,7 @@
           }
         }
         if (data.profiles) renderProfiles(data.profiles, data.active_profile);
+        if (data.models) renderModels(data.models);
         if (data.autostart_enabled !== undefined) {
           window._autostartOn = !!data.autostart_enabled;
           const ab = document.getElementById("btnAutostart");

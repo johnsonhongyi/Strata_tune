@@ -578,6 +578,7 @@ def _list_profiles() -> list[dict[str, Any]]:
             items.append({
                 "name": p.name,
                 "active": p.resolve() == CONFIG_PATH.resolve(),
+                "model_name": str(raw.get("model_name", p.stem)),
                 "kv": _get_arg(args, "--kv", "k8v4"),
                 "max_context": int(_get_arg(args, "--max-context", "32768") or 32768),
                 "vram_reserve_mib": int(_get_arg(args, "--vram-reserve-mib", "256") or 256),
@@ -586,6 +587,208 @@ def _list_profiles() -> list[dict[str, Any]]:
         except Exception:  # noqa: BLE001
             continue
     return items
+
+
+def _find_model_pack_assets(pack_dir: Path) -> dict[str, str]:
+    """根据 packs/<name> 目录自动匹配对应的 GGUF 权重、PLE、mmproj 与专家热力图文件。"""
+    models_root = pack_dir.parent.parent  # .../models/models
+    pack_name = pack_dir.name.lower()
+    cand_dirs: list[Path] = []
+    for d in models_root.iterdir() if models_root.exists() else []:
+        if not d.is_dir() or d.name in ("packs", "mtp", "conversation-spill"):
+            continue
+        if d.name == "models":
+            for sub in d.iterdir():
+                if sub.is_dir():
+                    cand_dirs.append(sub)
+        else:
+            cand_dirs.append(d)
+
+    matched_dir: Path | None = None
+    for d in cand_dirs:
+        dn = d.name.lower()
+        if dn in pack_name or pack_name in dn or dn.replace("-", "_") in pack_name.replace("-", "_"):
+            matched_dir = d
+            break
+    if matched_dir is None and cand_dirs:
+        # 优先按目录内 gguf 文件名匹配
+        for d in cand_dirs:
+            if any(pack_name.split("-")[0] in f.name.lower() for f in d.glob("*.gguf")):
+                matched_dir = d
+                break
+
+    native_path = ""
+    ple_path = ""
+    mmproj_path = ""
+    expert_prof = ""
+    if matched_dir and matched_dir.exists():
+        trunks = sorted(matched_dir.glob("trunk*.gguf"))
+        shard1s = sorted(matched_dir.glob("*-00001-of-*.gguf"))
+        shard2s = sorted(matched_dir.glob("*-00002-of-*.gguf"))
+        if trunks:
+            native_path = str(trunks[0])
+        elif shard1s:
+            native_path = str(shard1s[0])
+        if shard2s:
+            ple_path = str(shard2s[0])
+        mmprojs = sorted(matched_dir.glob("*mmproj*.gguf"))
+        if mmprojs:
+            mmproj_path = str(mmprojs[0])
+        exps = sorted(matched_dir.glob("expert-profile*.bin"))
+        if exps:
+            expert_prof = str(exps[0])
+    if not expert_prof:
+        ctrl_data = STRATA_ROOT / "control" / "data"
+        if (ctrl_data / "expert-profile.bin").is_file():
+            expert_prof = str(ctrl_data / "expert-profile.bin")
+    return {
+        "native": native_path,
+        "ple_gguf": ple_path,
+        "mmproj": mmproj_path,
+        "expert_profile": expert_prof,
+    }
+
+
+def _scan_models() -> list[dict[str, Any]]:
+    """扫描已配置的 launch 模型与 models/packs 下已准备好的模型包。"""
+    models: list[dict[str, Any]] = []
+    seen_packs: set[str] = set()
+    active_resolved = CONFIG_PATH.resolve()
+
+    if LAUNCH_DIR.exists():
+        for p in sorted(LAUNCH_DIR.glob("*.json")):
+            if p.name.endswith(".choices.json") or p.name.endswith(".tmp"):
+                continue
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                args = list(raw.get("args") or [])
+                pack_str = _get_arg(args, "--pack")
+                if pack_str:
+                    seen_packs.add(str(Path(pack_str).resolve()).lower())
+                models.append({
+                    "id": f"profile:{p.name}",
+                    "label": f"{raw.get('model_name', p.stem)} ({p.name})",
+                    "model_name": str(raw.get("model_name", p.stem)),
+                    "profile_name": p.name,
+                    "pack_dir": pack_str,
+                    "active": p.resolve() == active_resolved,
+                    "configured": True,
+                })
+            except Exception:  # noqa: BLE001
+                continue
+
+    packs_roots = [
+        STRATA_ROOT / "models" / "models" / "packs",
+        STRATA_ROOT / "models" / "packs",
+    ]
+    for pr in packs_roots:
+        if not pr.exists():
+            continue
+        for pack_dir in sorted(pr.iterdir()):
+            if not pack_dir.is_dir():
+                continue
+            if not ((pack_dir / ".strata-prepared.json").is_file() or (pack_dir / "dense.bin").is_file()):
+                continue
+            resolved_key = str(pack_dir.resolve()).lower()
+            if resolved_key in seen_packs:
+                continue
+            seen_packs.add(resolved_key)
+            models.append({
+                "id": f"pack:{pack_dir.name}",
+                "label": f"{pack_dir.name} (已就绪 · 自动生成配置)",
+                "model_name": pack_dir.name,
+                "profile_name": None,
+                "pack_dir": str(pack_dir),
+                "active": False,
+                "configured": False,
+            })
+    return models
+
+
+def select_model(model_id: str) -> dict[str, Any]:
+    """切换当前模型；若该模型尚无 launch/*.json 配置，则自动按当前硬件分档生成。"""
+    global CONFIG_PATH
+    if model_id.startswith("profile:"):
+        return select_profile(model_id[len("profile:"):])
+    if not model_id.startswith("pack:"):
+        raise ValueError(f"未知模型标识: {model_id}")
+    pack_name = model_id[len("pack:"):]
+    pack_dir = None
+    for pr in (STRATA_ROOT / "models" / "models" / "packs", STRATA_ROOT / "models" / "packs"):
+        cand = pr / pack_name
+        if cand.is_dir():
+            pack_dir = cand
+            break
+    if pack_dir is None:
+        raise FileNotFoundError(f"未找到模型包: {pack_name}")
+
+    target_cfg = LAUNCH_DIR / f"{pack_name}.json"
+    if target_cfg.is_file():
+        return select_profile(target_cfg.name)
+
+    base_raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8")) if CONFIG_PATH.is_file() else {}
+    assets = _find_model_pack_assets(pack_dir)
+    tier = _build_vram_tier_recommendation(GPU_PROFILE)
+    opt = tier["presets"][0]["params"]
+
+    args: list[str] = ["--pack", str(pack_dir)]
+    if assets["native"]:
+        args.extend(["--native", assets["native"]])
+    if assets["ple_gguf"]:
+        args.extend(["--ple-gguf", assets["ple_gguf"]])
+    if assets["expert_profile"]:
+        args.extend(["--expert-profile", assets["expert_profile"]])
+    args.extend([
+        "--expert-cache", "auto",
+        "--prefill", str(opt.get("prefill", "auto")),
+        "--spec", str(opt.get("spec", 3)),
+        "--spec-min-p", "0.5",
+        "--max-context", str(opt.get("max_context", 32768)),
+        "--kv", str(opt.get("kv", "int8")),
+        "--vram-reserve-mib", str(opt.get("vram_reserve_mib", 512)),
+        "--mmap-experts",
+        "--prompt-cache-spread",
+    ])
+
+    new_raw: dict[str, Any] = {
+        "exe": base_raw.get("exe", "component:strata-engine"),
+        "args": args,
+        "cwd": base_raw.get("cwd", str(STRATA_ROOT / "control")),
+        "tokenizer": str(pack_dir / "tokenizer"),
+        "model_name": pack_name,
+        "log": str(target_cfg.with_suffix(".engine.log")),
+        "lib_dirs": base_raw.get("lib_dirs", []),
+        "port": int(base_raw.get("port", 8080)),
+        "host": str(base_raw.get("host", "0.0.0.0")),
+        "gpu": int(base_raw.get("gpu", 0)),
+        "gpus_asked": True,
+        "open_browser": False,
+        "effort": str(base_raw.get("effort", "high")),
+        "thinking": str(base_raw.get("thinking", "on")),
+        "env": {
+            "STRATA_RAM_KEEP_GIB": str(opt.get("ram_keep_gib", 4)),
+            "STRATA_ADAPT_OVERLAP": "1",
+        },
+    }
+    if base_raw.get("api_key"):
+        new_raw["api_key"] = base_raw["api_key"]
+    v_exe, _ = _find_vision_assets(args)
+    if v_exe and assets["mmproj"] and assets["native"]:
+        args.append("--vision")
+        new_raw["vision"] = {
+            "exe": v_exe,
+            "mmproj": assets["mmproj"],
+            "model": assets["native"],
+            "gpu": opt.get("vision_mode") == "gpu",
+            "elastic": opt.get("vision_mode") == "gpu",
+            "max_tokens": 300,
+        }
+    new_raw["args_written"] = list(args)
+    LAUNCH_DIR.mkdir(parents=True, exist_ok=True)
+    target_cfg.write_text(json.dumps(new_raw, indent=1, ensure_ascii=False), encoding="utf-8")
+    CONFIG_PATH = target_cfg
+    _remember_active_profile()
+    return read_config_summary()
 
 
 def _remember_active_profile() -> None:
@@ -1109,6 +1312,7 @@ class TunerHandler(BaseHTTPRequestHandler):
                 {
                     "config": read_config_summary(),
                     "profiles": _list_profiles(),
+                    "models": _scan_models(),
                     "active_profile": CONFIG_PATH.name,
                     "status": query_hardware_status(),
                     "bench": dict(_BENCH_STATE),
@@ -1123,6 +1327,20 @@ class TunerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         try:
+            if self.path == "/api/models/select":
+                payload = self._read_json()
+                cfg = select_model(str(payload.get("id", "")))
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "config": cfg,
+                        "profiles": _list_profiles(),
+                        "models": _scan_models(),
+                        "active_profile": CONFIG_PATH.name,
+                    },
+                )
+                return
             if self.path == "/api/profiles/select":
                 payload = self._read_json()
                 cfg = select_profile(str(payload.get("name", "")))
