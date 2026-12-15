@@ -418,16 +418,16 @@
       <div class="grid-4">
         <div>
           <div class="field-label" style="margin-bottom:5px">思考强度档位</div>
-          <select id="effort">
-            <option value="high">high（深度思考）</option>
-            <option value="medium">medium（均衡）</option>
-            <option value="low">low（快速响应）</option>
+          <select id="effort" onchange="updateAdvice()">
+            <option value="high">high（深度思考 · 建议 max_tokens ≥ 16384）</option>
+            <option value="medium">medium（均衡推荐 · 建议 max_tokens ≥ 8192）</option>
+            <option value="low">low（快速响应 · 建议 max_tokens ≥ 4096）</option>
             <option value="off">off（关闭）</option>
           </select>
         </div>
         <div>
           <div class="field-label" style="margin-bottom:5px">Thinking 默认开关</div>
-          <select id="thinking">
+          <select id="thinking" onchange="updateAdvice()">
             <option value="on">on（默认开启）</option>
             <option value="off">off（默认直出答案）</option>
           </select>
@@ -448,6 +448,7 @@
           </select>
         </div>
       </div>
+      <div class="hint-box" id="thinkingHintBox"></div>
     </div>
 
     <div class="card adv-panel" id="advPanel">
@@ -600,6 +601,13 @@
       document.getElementById("vramHintBox").innerHTML =
         `· 当前 KV 格式 <span class="warn">${kv}</span>，显存预留 <span class="warn">${vram} MiB</span>，内存保留 <span class="warn">${ram} GiB</span>。<br/>` +
         `· WDDM 红线：建议保留 ≥ 256 MiB（核显输出）或 ≥ 512 MiB（双屏输出），低于红线将导致 Decode 跌至 5–7 tok/s。`;
+
+      const eff = document.getElementById("effort").value;
+      const thk = document.getElementById("thinking").value;
+      const recMap = { high: "16384 ~ 32768", medium: "8192 ~ 16384", low: "4096 ~ 8192", off: "4096" };
+      const rec = thk === "off" ? "4096（无思考消耗）" : (recMap[eff] || "8192");
+      document.getElementById("thinkingHintBox").innerHTML =
+        `· 思考内容计入输出上限：Strata 服务端默认不设硬上限（随上下文剩余空间自动适配）；当前 <span class="warn">thinking=${thk}, effort=${eff}</span>，建议客户端将 <code>max_tokens</code> 设为 <span class="warn">${rec}</span>，避免出现 <code>finish_reason: length</code> 截断。`;
     }
 
     let _activeLogTab = "console";
