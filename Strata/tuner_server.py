@@ -113,18 +113,26 @@ def _get_log_path() -> Path:
     return CONFIG_PATH.with_suffix(".engine.log")
 
 
-def _find_vision_assets() -> tuple[str, str]:
-    """自动查找引擎目录下的 strata-vision.exe 与模型目录下的 Vision/mmproj 文件。"""
+def _find_vision_assets(args: list[str] | None = None) -> tuple[str, str]:
+    """自动查找引擎目录下的 strata-vision.exe 与模型目录下的 mmproj.gguf（若仅有 Vision.strata 则自动转换）。"""
     exe_path = ""
     mmproj_path = ""
-    eng_dir = STRATA_ROOT / "LocalAppData" / "Strata" / "components" / "shapes" / "q4_lite" / "engine"
-    if not eng_dir.exists():
-        eng_dir = Path(os.environ.get("LOCALAPPDATA", "")) / "Strata" / "components" / "shapes" / "q4_lite" / "engine"
-    if eng_dir.exists():
-        for p in sorted(eng_dir.rglob("strata-vision.exe")):
-            exe_path = str(p)
-            break
+    comp_dirs = [
+        STRATA_ROOT / "LocalAppData" / "Strata" / "components",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Strata" / "components",
+    ]
+    for cdir in comp_dirs:
+        if cdir.exists():
+            hits = sorted(cdir.rglob("strata-vision.exe"))
+            if hits:
+                exe_path = str(hits[0])
+                break
+
     models_dir = STRATA_ROOT / "models"
+    if not models_dir.exists():
+        native_arg = _get_arg(args or [], "--native")
+        if native_arg:
+            models_dir = Path(native_arg).resolve().parent.parent.parent
     if models_dir.exists():
         hits = sorted(models_dir.rglob("*mmproj*.gguf"))
         if hits:
@@ -133,7 +141,9 @@ def _find_vision_assets() -> tuple[str, str]:
             strata_vis = sorted(models_dir.rglob("*Vision*.strata"))
             conv_tool = STRATA_ROOT / "terminal" / "current" / "tools" / "qwen4_vision_strata_to_gguf.py"
             if strata_vis and conv_tool.is_file():
-                out_gguf = strata_vis[0].parent / "main" / "compact" / "vision" / "mmproj.gguf"
+                native_arg = _get_arg(args or [], "--native")
+                base_dir = Path(native_arg).resolve().parent if native_arg else (strata_vis[0].parent / "main" / "compact")
+                out_gguf = base_dir / "vision" / "mmproj.gguf"
                 out_gguf.parent.mkdir(parents=True, exist_ok=True)
                 subprocess.run(
                     [str(PYTHON_EXE), str(conv_tool), "--strata", str(strata_vis[0]), "--out", str(out_gguf)],
@@ -208,10 +218,12 @@ def write_config_summary(payload: dict[str, Any]) -> dict[str, Any]:
         args = _set_arg(args, "--adapt-decay", str(float(payload.get("adapt_decay", 0.97))))
 
         vision_mode = str(payload.get("vision_mode", "off"))
+        args = [x for x in args if x != "--vision"]
         if vision_mode in ("cpu", "gpu"):
-            v_exe, v_mmproj = _find_vision_assets()
+            v_exe, v_mmproj = _find_vision_assets(args)
             v_model = _get_arg(args, "--native") or _get_arg(args, "--model") or _get_arg(args, "--native-dense-gguf")
             if v_exe and v_mmproj and v_model:
+                args.append("--vision")
                 raw["vision"] = {
                     "exe": v_exe,
                     "mmproj": v_mmproj,
