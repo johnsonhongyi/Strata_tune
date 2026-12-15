@@ -50,6 +50,12 @@ Write-Host ("  上下文上限   : {0}  | Prefill 分块: {1}" -f (Get-ArgVal "-
 Write-Host ("  显存预留     : {0} MiB  | 内存保留: {1} GiB" -f (Get-ArgVal "--vram-reserve-mib"), $cfg.env.STRATA_RAM_KEEP_GIB)
 Write-Host ("  PLE I/O      : {0}  | 投机解码 (--spec): {1}" -f (Get-ArgVal "--ple-io"), (Get-ArgVal "--spec" "0"))
 Write-Host ("  异步专家交换 : adapt-async={0}, every={1}, swaps={2}, decay={3}" -f (Get-ArgVal "--adapt-async"), (Get-ArgVal "--adapt-every"), (Get-ArgVal "--adapt-swaps"), (Get-ArgVal "--adapt-decay"))
+$visionInfo = "off"
+if ($cfg.vision -and $cfg.vision.mmproj) {
+    $vDev = if ($cfg.vision.gpu) { "gpu (elastic)" } else { "cpu (0 VRAM)" }
+    $visionInfo = "{0}, max_tokens={1}" -f $vDev, $cfg.vision.max_tokens
+}
+Write-Host ("  图像与分流   : vision={0}  | pcie-frac={1}" -f $visionInfo, (Get-ArgVal "--pcie-frac" "auto"))
 Write-Host ("  思考模式     : thinking={0}, effort={1}" -f $cfg.thinking, $cfg.effort)
 Write-Host ("  20系内核开关 : SM75_PERF={0}, BF16_TC={1}, ADAPT_OVERLAP={2}, PF_FUSED_SM75={3}" -f $cfg.env.STRATA_SM75_PERF, $cfg.env.STRATA_BF16_TC, $cfg.env.STRATA_ADAPT_OVERLAP, $cfg.env.STRATA_PF_FUSED_SM75)
 Write-Host ("  服务监听     : http://{0}:{1}  (局域网: http://{2}:{1})" -f $listenHost, $listenPort, $lanIp)
