@@ -361,6 +361,26 @@
           </div>
         </div>
         <div class="field-row">
+          <div class="field-label">图像识别 (Vision)</div>
+          <div class="input-wrap">
+            <select id="vision_mode" onchange="updateAdvice()">
+              <option value="off">关闭 (off · 最省内存)</option>
+              <option value="cpu">CPU 模式 (推荐 · 零显存占用)</option>
+              <option value="gpu">GPU 弹性模式 (按需借用 VRAM)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">PCIe 分流比例</div>
+          <div class="input-wrap">
+            <select id="pcie_frac" onchange="updateAdvice()">
+              <option value="auto">auto（引擎自适应）</option>
+              <option value="0.35">0.35 锁定（防首轮误飙至 0.95）</option>
+              <option value="0.2">0.20（低带宽保守）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
           <div class="field-label">监听地址</div>
           <div class="input-wrap">
             <select id="host">
@@ -479,7 +499,7 @@
     }
 
     function fillForm(cfg) {
-      for (const k of ["kv", "max_context", "vram_reserve_mib", "ram_keep_gib", "ple_io", "spec", "prefill", "prefill_cpu_share", "host", "port", "effort", "thinking", "adapt_async", "adapt_every", "adapt_swaps", "adapt_decay"]) {
+      for (const k of ["kv", "max_context", "vram_reserve_mib", "ram_keep_gib", "ple_io", "spec", "prefill", "prefill_cpu_share", "pcie_frac", "vision_mode", "host", "port", "effort", "thinking", "adapt_async", "adapt_every", "adapt_swaps", "adapt_decay"]) {
         const el = document.getElementById(k);
         if (el && cfg[k] !== undefined) el.value = String(cfg[k]);
       }
@@ -500,6 +520,8 @@
         spec: Number(document.getElementById("spec").value),
         prefill: document.getElementById("prefill").value,
         prefill_cpu_share: document.getElementById("prefill_cpu_share").value,
+        pcie_frac: document.getElementById("pcie_frac").value,
+        vision_mode: document.getElementById("vision_mode").value,
         host: document.getElementById("host").value,
         port: Number(document.getElementById("port").value),
         effort: document.getElementById("effort").value,
@@ -557,6 +579,9 @@
 
     async function refreshStatus() {
       try {
+        // 若用户正在鼠标选中页面文本，跳过本轮 DOM 覆盖以防打断复制
+        const sel = window.getSelection();
+        if (sel && sel.toString().length > 0) return null;
         const res = await fetch("/api/state");
         const data = await res.json();
         const st = data.status;

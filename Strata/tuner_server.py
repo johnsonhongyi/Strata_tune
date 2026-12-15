@@ -113,10 +113,36 @@ def _get_log_path() -> Path:
     return CONFIG_PATH.with_suffix(".engine.log")
 
 
+def _find_vision_assets() -> tuple[str, str]:
+    """自动查找引擎目录下的 strata-vision.exe 与模型目录下的 Vision/mmproj 文件。"""
+    exe_path = ""
+    mmproj_path = ""
+    eng_dir = STRATA_ROOT / "LocalAppData" / "Strata" / "components" / "shapes" / "q4_lite" / "engine"
+    if not eng_dir.exists():
+        eng_dir = Path(os.environ.get("LOCALAPPDATA", "")) / "Strata" / "components" / "shapes" / "q4_lite" / "engine"
+    if eng_dir.exists():
+        for p in sorted(eng_dir.rglob("strata-vision.exe")):
+            exe_path = str(p)
+            break
+    models_dir = STRATA_ROOT / "models"
+    if models_dir.exists():
+        for pat in ("*Vision*.strata", "*mmproj*.gguf"):
+            hits = sorted(models_dir.rglob(pat))
+            if hits:
+                mmproj_path = str(hits[0])
+                break
+    return exe_path, mmproj_path
+
+
 def read_config_summary() -> dict[str, Any]:
     raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     args: list[str] = list(raw.get("args") or [])
     env: dict[str, str] = dict(raw.get("env") or {})
+    vis = raw.get("vision")
+    if isinstance(vis, dict) and vis.get("mmproj"):
+        vision_mode = "gpu" if vis.get("gpu") else "cpu"
+    else:
+        vision_mode = "off"
     return {
         "config_path": str(CONFIG_PATH),
         "strata_root": str(STRATA_ROOT),
@@ -128,6 +154,8 @@ def read_config_summary() -> dict[str, Any]:
         "spec": int(_get_arg(args, "--spec", "3") or 3),
         "prefill": _get_arg(args, "--prefill", "4096"),
         "prefill_cpu_share": str(env.get("STRATA_PREFILL_CPU_SHARE", "auto")),
+        "pcie_frac": _get_arg(args, "--pcie-frac", "auto"),
+        "vision_mode": vision_mode,
         "adapt_async": _get_arg(args, "--adapt-async", "1"),
         "adapt_every": int(_get_arg(args, "--adapt-every", "1") or 1),
         "adapt_swaps": int(_get_arg(args, "--adapt-swaps", "80") or 80),
@@ -161,10 +189,26 @@ def write_config_summary(payload: dict[str, Any]) -> dict[str, Any]:
         spec_val = int(payload.get("spec", 3))
         args = _set_arg(args, "--spec", str(spec_val) if spec_val > 0 else None)
         args = _set_arg(args, "--prefill", str(payload.get("prefill", "4096")))
+        pcie_frac = str(payload.get("pcie_frac", "auto"))
+        args = _set_arg(args, "--pcie-frac", None if pcie_frac == "auto" else pcie_frac)
         args = _set_arg(args, "--adapt-async", str(payload.get("adapt_async", "1")))
         args = _set_arg(args, "--adapt-every", str(int(payload.get("adapt_every", 1))))
         args = _set_arg(args, "--adapt-swaps", str(int(payload.get("adapt_swaps", 80))))
         args = _set_arg(args, "--adapt-decay", str(float(payload.get("adapt_decay", 0.97))))
+
+        vision_mode = str(payload.get("vision_mode", "off"))
+        if vision_mode in ("cpu", "gpu"):
+            v_exe, v_mmproj = _find_vision_assets()
+            if v_exe and v_mmproj:
+                raw["vision"] = {
+                    "exe": v_exe,
+                    "mmproj": v_mmproj,
+                    "gpu": vision_mode == "gpu",
+                    "elastic": vision_mode == "gpu",
+                    "max_tokens": 1024 if vision_mode == "gpu" else 300,
+                }
+        else:
+            raw.pop("vision", None)
 
         env["STRATA_RAM_KEEP_GIB"] = str(int(payload.get("ram_keep_gib", 4)))
         env["STRATA_PREFILL_CPU_SHARE"] = str(payload.get("prefill_cpu_share", "auto"))
