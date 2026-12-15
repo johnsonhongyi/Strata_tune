@@ -796,12 +796,16 @@ def main() -> int:
             "Strata 统一调优控制台 (对齐 Basalt 性能调优)\n"
             "用法:\n"
             "  strata_tuner_ui.bat [PORT] [--autostart] [--strata-root DIR]\n"
+            "  strata_tuner_silent.bat [stop | --help]   无黑框后台静默启动/停止 (8081+8080)\n"
             "  python tuner_server.py [PORT] [--autostart] [--strata-root DIR]\n\n"
             "选项:\n"
             "  PORT              Web 控制台监听端口 (默认: 8081)\n"
             "  --autostart       启动控制台时自动拉起 Strata (8080) 模型服务\n"
             "  --strata-root DIR 手动指定 Strata 部署根目录 (默认自动探测)\n"
-            "  -h, --help        显示本帮助信息并退出"
+            "  -h, --help        显示本帮助信息并退出\n\n"
+            "静默后台模式:\n"
+            "  strata_tuner_silent.bat        后台无窗口启动 8081 中枢并自动托管 8080 模型\n"
+            "  strata_tuner_silent.bat stop   停止后台静默运行的控制台与模型进程"
         )
         return 0
     port = 8081
