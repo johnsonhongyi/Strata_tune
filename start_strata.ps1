@@ -2,7 +2,7 @@
 
 $rootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $strataDir = Join-Path $rootDir "Strata"
-if (-not (Test-Path (Join-Path $strataDir "terminal\current\bin\strata.exe"))) {
+if (-not (Test-Path (Join-Path $strataDir "terminal\current\strata.py"))) {
     $strataDir = $rootDir
 }
 

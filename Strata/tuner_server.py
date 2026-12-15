@@ -27,7 +27,7 @@ def _detect_strata_root() -> Path:
         return Path(env_dir).resolve()
     here = Path(__file__).resolve().parent
     for cand in (here, here.parent / "Strata", Path(r"e:\JohnsonProgram\Strata")):
-        if (cand / "terminal" / "current" / "bin" / "strata.exe").exists():
+        if (cand / "terminal" / "current" / "strata.py").exists() or (cand / "terminal" / "current" / "bin" / "strata.cmd").exists():
             return cand.resolve()
     return here
 
@@ -65,7 +65,7 @@ def _get_lan_ip() -> str:
 
 STRATA_ROOT = _detect_strata_root()
 CONFIG_PATH = _detect_config_path(STRATA_ROOT)
-STRATA_BIN = STRATA_ROOT / "terminal" / "current" / "bin" / "strata.exe"
+STRATA_PY = STRATA_ROOT / "terminal" / "current" / "strata.py"
 PYTHON_EXE = STRATA_ROOT / "terminal" / "current" / "python" / "python.exe"
 if not PYTHON_EXE.exists():
     PYTHON_EXE = Path(sys.executable)
@@ -439,7 +439,7 @@ def start_strata_service() -> dict[str, Any]:
     _LOG_RING.append(f"[tuner] 正在启动 Strata ({host}:{port}, kv={cfg['kv']}, vram_reserve={cfg['vram_reserve_mib']} MiB, vision={cfg['vision_mode']})...")
 
     proc = subprocess.Popen(
-        [str(STRATA_BIN), "serve", "--profile", str(CONFIG_PATH), "--host", host, "--port", str(port)],
+        [str(PYTHON_EXE), "-u", str(STRATA_PY), "serve", "--profile", str(CONFIG_PATH), "--host", host, "--port", str(port)],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

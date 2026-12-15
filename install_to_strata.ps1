@@ -9,7 +9,7 @@ $tuneRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 if (-not $TargetRoot) {
     $parentDir = Split-Path -Parent $tuneRoot
     $cand = Join-Path $parentDir "Strata"
-    if (Test-Path (Join-Path $cand "terminal\current\bin\strata.exe")) {
+    if (Test-Path (Join-Path $cand "terminal\current\strata.py")) {
         $TargetRoot = $parentDir
     } else {
         $TargetRoot = Read-Host "请输入已部署 Strata 项目的上级目录（包含 Strata\ 文件夹）或 Strata 根目录"
@@ -18,12 +18,12 @@ if (-not $TargetRoot) {
 
 $TargetRoot = $TargetRoot.Trim('"').TrimEnd('\')
 $targetStrata = Join-Path $TargetRoot "Strata"
-if (-not (Test-Path (Join-Path $targetStrata "terminal\current\bin\strata.exe"))) {
-    if (Test-Path (Join-Path $TargetRoot "terminal\current\bin\strata.exe")) {
+if (-not (Test-Path (Join-Path $targetStrata "terminal\current\strata.py"))) {
+    if (Test-Path (Join-Path $TargetRoot "terminal\current\strata.py")) {
         $targetStrata = $TargetRoot
         $TargetRoot = Split-Path -Parent $targetStrata
     } else {
-        Write-Error "未在 '$TargetRoot' 找到 terminal\current\bin\strata.exe，请确认目标 Strata 部署路径。"
+        Write-Error "未在 '$TargetRoot' 找到 terminal\current\strata.py，请确认目标 Strata 部署路径。"
         exit 1
     }
 }
