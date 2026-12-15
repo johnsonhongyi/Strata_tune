@@ -1,0 +1,448 @@
+"""Strata 性能调优 Web 服务（可移植自动适配版，对齐 Basalt 调优界面）。"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import urllib.request
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+
+def _detect_strata_root() -> Path:
+    """自动探测 Strata 部署根目录（支持命令行参数、环境变量或相对路径发现）。"""
+    for i, arg in enumerate(sys.argv[1:], start=1):
+        if arg == "--strata-root" and i + 1 < len(sys.argv):
+            return Path(sys.argv[i + 1]).resolve()
+    env_dir = os.environ.get("STRATA_DATA_DIR", "").strip()
+    if env_dir and Path(env_dir).exists():
+        return Path(env_dir).resolve()
+    here = Path(__file__).resolve().parent
+    for cand in (here, here.parent / "Strata", Path(r"e:\JohnsonProgram\Strata")):
+        if (cand / "terminal" / "current" / "bin" / "strata.exe").exists():
+            return cand.resolve()
+    return here
+
+
+def _detect_config_path(strata_root: Path) -> Path:
+    """自动发现 launch 目录下的主运行配置文件（优先 compact-*.json）。"""
+    launch_dirs = [
+        strata_root / "LocalAppData" / "Strata" / "launch",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Strata" / "launch",
+    ]
+    for ldir in launch_dirs:
+        if not ldir.exists():
+            continue
+        jsons = sorted(
+            p for p in ldir.glob("*.json")
+            if not p.name.endswith(".choices.json") and not p.name.endswith(".tmp")
+        )
+        for p in jsons:
+            if p.name.startswith("compact-"):
+                return p
+        if jsons:
+            return jsons[0]
+    return strata_root / "LocalAppData" / "Strata" / "launch" / "compact-32k.json"
+
+
+def _get_lan_ip() -> str:
+    """获取本机局域网 IPv4 地址。"""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("8.8.8.8", 80))
+            return s.getsockname()[0]
+    except Exception:  # noqa: BLE001
+        return "127.0.0.1"
+
+
+STRATA_ROOT = _detect_strata_root()
+CONFIG_PATH = _detect_config_path(STRATA_ROOT)
+STRATA_BIN = STRATA_ROOT / "terminal" / "current" / "bin" / "strata.exe"
+PYTHON_EXE = STRATA_ROOT / "terminal" / "current" / "python" / "python.exe"
+if not PYTHON_EXE.exists():
+    PYTHON_EXE = Path(sys.executable)
+BENCH_SCRIPT = Path(__file__).resolve().parent / "bench_eval.py"
+HTML_PATH = Path(__file__).resolve().parent / "tuner_ui.html"
+
+_STATE_LOCK = threading.Lock()
+_BENCH_STATE: dict[str, Any] = {"running": False, "output": "", "ok": None}
+
+
+def _get_arg(args: list[str], flag: str, default: str = "") -> str:
+    if flag in args:
+        idx = args.index(flag)
+        if idx + 1 < len(args):
+            return str(args[idx + 1])
+    return default
+
+
+def _set_arg(args: list[str], flag: str, value: str | None) -> list[str]:
+    out: list[str] = []
+    skip_next = False
+    replaced = False
+    for item in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if item == flag:
+            skip_next = True
+            if value is not None and value != "":
+                out.extend([flag, str(value)])
+                replaced = True
+            continue
+        out.append(item)
+    if not replaced and value is not None and value != "":
+        out.extend([flag, str(value)])
+    return out
+
+
+def _get_log_path() -> Path:
+    try:
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        if raw.get("log"):
+            return Path(raw["log"])
+    except Exception:  # noqa: BLE001
+        pass
+    return CONFIG_PATH.with_suffix(".engine.log")
+
+
+def read_config_summary() -> dict[str, Any]:
+    raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    args: list[str] = list(raw.get("args") or [])
+    env: dict[str, str] = dict(raw.get("env") or {})
+    return {
+        "config_path": str(CONFIG_PATH),
+        "strata_root": str(STRATA_ROOT),
+        "kv": _get_arg(args, "--kv", "k8v4"),
+        "max_context": int(_get_arg(args, "--max-context", "32768") or 32768),
+        "vram_reserve_mib": int(_get_arg(args, "--vram-reserve-mib", "256") or 256),
+        "ram_keep_gib": int(env.get("STRATA_RAM_KEEP_GIB", "4") or 4),
+        "ple_io": _get_arg(args, "--ple-io", "direct"),
+        "spec": int(_get_arg(args, "--spec", "3") or 3),
+        "prefill": _get_arg(args, "--prefill", "4096"),
+        "prefill_cpu_share": str(env.get("STRATA_PREFILL_CPU_SHARE", "auto")),
+        "adapt_async": _get_arg(args, "--adapt-async", "1"),
+        "adapt_every": int(_get_arg(args, "--adapt-every", "1") or 1),
+        "adapt_swaps": int(_get_arg(args, "--adapt-swaps", "80") or 80),
+        "adapt_decay": float(_get_arg(args, "--adapt-decay", "0.97") or 0.97),
+        "host": str(raw.get("host", "0.0.0.0")),
+        "port": int(raw.get("port", 8080)),
+        "effort": str(raw.get("effort", "high")),
+        "thinking": str(raw.get("thinking", "on")),
+        "sm75_perf": env.get("STRATA_SM75_PERF", "1") == "1",
+        "bf16_tc": env.get("STRATA_BF16_TC", "1") == "1",
+        "select_simt": env.get("STRATA_SELECT_SIMT", "1") == "1",
+        "adapt_overlap": env.get("STRATA_ADAPT_OVERLAP", "1") == "1",
+        "pf_fused_sm75": env.get("STRATA_PF_FUSED_SM75", "1") == "1",
+        "tc_sm75": env.get("STRATA_TC_SM75", "1") == "1",
+        "qsa_k8v4_tc": env.get("STRATA_QSA_K8V4_TC", "1") == "1",
+        "raw_args": " ".join(args),
+    }
+
+
+def write_config_summary(payload: dict[str, Any]) -> dict[str, Any]:
+    with _STATE_LOCK:
+        raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        args: list[str] = list(raw.get("args") or [])
+        env: dict[str, str] = dict(raw.get("env") or {})
+
+        kv = str(payload.get("kv", "k8v4"))
+        args = _set_arg(args, "--kv", kv)
+        args = _set_arg(args, "--max-context", str(int(payload.get("max_context", 32768))))
+        args = _set_arg(args, "--vram-reserve-mib", str(int(payload.get("vram_reserve_mib", 256))))
+        args = _set_arg(args, "--ple-io", str(payload.get("ple_io", "direct")))
+        spec_val = int(payload.get("spec", 3))
+        args = _set_arg(args, "--spec", str(spec_val) if spec_val > 0 else None)
+        args = _set_arg(args, "--prefill", str(payload.get("prefill", "4096")))
+        args = _set_arg(args, "--adapt-async", str(payload.get("adapt_async", "1")))
+        args = _set_arg(args, "--adapt-every", str(int(payload.get("adapt_every", 1))))
+        args = _set_arg(args, "--adapt-swaps", str(int(payload.get("adapt_swaps", 80))))
+        args = _set_arg(args, "--adapt-decay", str(float(payload.get("adapt_decay", 0.97))))
+
+        env["STRATA_RAM_KEEP_GIB"] = str(int(payload.get("ram_keep_gib", 4)))
+        env["STRATA_PREFILL_CPU_SHARE"] = str(payload.get("prefill_cpu_share", "auto"))
+        env["STRATA_SM75_PERF"] = "1" if payload.get("sm75_perf", True) else "0"
+        env["STRATA_BF16_TC"] = "1" if payload.get("bf16_tc", True) else "0"
+        env["STRATA_SELECT_SIMT"] = "1" if payload.get("select_simt", True) else "0"
+        env["STRATA_ADAPT_OVERLAP"] = "1" if payload.get("adapt_overlap", True) else "0"
+        env["STRATA_PF_FUSED_SM75"] = "1" if payload.get("pf_fused_sm75", True) else "0"
+        env["STRATA_TC_SM75"] = "1" if payload.get("tc_sm75", True) else "0"
+        if kv == "k8v4" or payload.get("qsa_k8v4_tc", True):
+            env["STRATA_QSA_K8V4_TC"] = "1" if payload.get("qsa_k8v4_tc", True) else "0"
+
+        raw["args"] = args
+        raw["args_written"] = list(args)
+        raw["env"] = env
+        raw["host"] = str(payload.get("host", "0.0.0.0"))
+        raw["port"] = int(payload.get("port", 8080))
+        raw["effort"] = str(payload.get("effort", "high"))
+        raw["thinking"] = str(payload.get("thinking", "on"))
+        raw["ui_thinking_written"] = raw["thinking"]
+
+        tmp_path = CONFIG_PATH.with_suffix(".json.tmp")
+        tmp_path.write_text(json.dumps(raw, indent=1, ensure_ascii=False), encoding="utf-8")
+        tmp_path.replace(CONFIG_PATH)
+    return read_config_summary()
+
+
+def parse_engine_vram_warnings() -> dict[str, Any]:
+    """解析最近一次引擎启动后的日志，检测 LOW 显存告警与 WDDM 分页风险。"""
+    log_path = _get_log_path()
+    if not log_path.exists():
+        return {"has_warning": False, "level": "ok", "summary": "暂无引擎日志", "suggested_reserve": None, "details": []}
+    lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    start_idx = 0
+    for i in range(len(lines) - 1, -1, -1):
+        if "engine started:" in lines[i]:
+            start_idx = i
+            break
+    recent = lines[start_idx:]
+
+    details: list[str] = []
+    suggested_reserve: int | None = None
+    has_low = False
+    has_wddm = False
+    free_at_req: int | None = None
+    pcie_spike: str | None = None
+
+    for ln in recent:
+        if "LOW: requests may stall" in ln:
+            has_low = True
+            details.append(ln.strip())
+            m = re.search(r"--vram-reserve-mib\s+(\d+)", ln)
+            if m:
+                suggested_reserve = int(m.group(1))
+        elif "Below 1024 MiB Windows can move GPU memory to system RAM" in ln:
+            has_wddm = True
+            details.append(ln.strip())
+            m = re.search(r"(\d+)\s+MiB of the card's memory are free", ln)
+            if m:
+                free_at_req = int(m.group(1))
+        elif "pcie_frac 0.9" in ln:
+            pcie_spike = ln.strip()
+
+    if has_low:
+        level = "danger"
+        msg = f"触发显存 LOW 告警（请求时仅剩 {free_at_req or '?'} MiB），易致 WDDM 换出降速"
+        if suggested_reserve:
+            msg += f"；引擎建议 --vram-reserve-mib ≥ {suggested_reserve}"
+    elif has_wddm:
+        level = "warn"
+        msg = f"请求时剩余显存 {free_at_req} MiB (< 1024 MiB)，存在 WDDM 分页风险；若掉速建议提高显存预留"
+    else:
+        level = "ok"
+        msg = "当前启动周期引擎日志未检测到 LOW 显存或 WDDM 降速告警"
+
+    if pcie_spike:
+        details.append(pcie_spike)
+
+    return {
+        "has_warning": has_low or has_wddm,
+        "level": level,
+        "summary": msg,
+        "suggested_reserve": suggested_reserve,
+        "free_at_req_mib": free_at_req,
+        "details": details[-3:],
+    }
+
+
+def query_hardware_status() -> dict[str, Any]:
+    gpu_info: dict[str, Any] = {"ok": False}
+    try:
+        res = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,clocks.current.graphics,clocks.current.memory",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            parts = [p.strip() for p in res.stdout.strip().splitlines()[0].split(",")]
+            if len(parts) >= 8:
+                gpu_info = {
+                    "ok": True,
+                    "name": parts[0],
+                    "mem_used_mib": int(float(parts[1])),
+                    "mem_total_mib": int(float(parts[2])),
+                    "util_pct": int(float(parts[3])),
+                    "temp_c": int(float(parts[4])),
+                    "power_w": float(parts[5]),
+                    "clk_gpu_mhz": int(float(parts[6])),
+                    "clk_mem_mhz": int(float(parts[7])),
+                }
+    except Exception as exc:  # noqa: BLE001
+        gpu_info = {"ok": False, "error": str(exc)}
+
+    service_online = False
+    model_id = ""
+    try:
+        cfg = read_config_summary()
+        port = cfg.get("port", 8080)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            items = data.get("data") or []
+            if items:
+                service_online = True
+                model_id = items[0].get("id", "")
+    except Exception:  # noqa: BLE001
+        service_online = False
+
+    return {
+        "gpu": gpu_info,
+        "service_online": service_online,
+        "model_id": model_id,
+        "vram_alert": parse_engine_vram_warnings(),
+    }
+
+
+def restart_strata_service() -> dict[str, Any]:
+    cfg = read_config_summary()
+    port = int(cfg.get("port", 8080))
+    host = str(cfg.get("host", "0.0.0.0"))
+
+    ps_kill = (
+        "Get-CimInstance Win32_Process | "
+        "Where-Object { ($_.Name -eq 'strata.exe') -or ($_.CommandLine -match 'strata.*serve') } | "
+        "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps_kill], capture_output=True, timeout=10)
+
+    env = os.environ.copy()
+    env["STRATA_DATA_DIR"] = str(STRATA_ROOT)
+    env["STRATA_HOME"] = str(STRATA_ROOT.parent / "StrataHome")
+    local_app = STRATA_ROOT / "LocalAppData"
+    if local_app.exists():
+        env["LOCALAPPDATA"] = str(local_app)
+    env["PATH"] = f"{STRATA_ROOT / 'terminal' / 'current' / 'bin'};{env.get('PATH', '')}"
+
+    creationflags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    subprocess.Popen(
+        [str(STRATA_BIN), "serve", "--profile", str(CONFIG_PATH), "--host", host, "--port", str(port)],
+        env=env,
+        creationflags=creationflags,
+    )
+    return {"ok": True, "message": f"Strata 服务已按新配置重启（{host}:{port}），模型加载约需 15-25 秒。"}
+
+
+def _run_bench_worker() -> None:
+    try:
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "utf-8"
+        env["STRATA_DATA_DIR"] = str(STRATA_ROOT)
+        res = subprocess.run(
+            [str(PYTHON_EXE), str(BENCH_SCRIPT), "ui_test", "--quick"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            timeout=180,
+        )
+        _BENCH_STATE["output"] = (res.stdout or "") + ("\n" + res.stderr if res.stderr else "")
+        _BENCH_STATE["ok"] = res.returncode == 0
+    except Exception as exc:  # noqa: BLE001
+        _BENCH_STATE["output"] = f"测试失败: {exc}"
+        _BENCH_STATE["ok"] = False
+    finally:
+        _BENCH_STATE["running"] = False
+
+
+class TunerHandler(BaseHTTPRequestHandler):
+    def _send_json(self, code: int, obj: Any) -> None:
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        raw = self.rfile.read(length) if length > 0 else b"{}"
+        return json.loads(raw.decode("utf-8"))
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path in ("/", "/index.html"):
+            body = HTML_PATH.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/api/state":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "config": read_config_summary(),
+                    "status": query_hardware_status(),
+                    "bench": dict(_BENCH_STATE),
+                },
+            )
+            return
+        self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not Found"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        try:
+            if self.path == "/api/save":
+                payload = self._read_json()
+                saved = write_config_summary(payload)
+                self._send_json(HTTPStatus.OK, {"ok": True, "config": saved})
+                return
+            if self.path == "/api/restart":
+                payload = self._read_json()
+                if payload:
+                    write_config_summary(payload)
+                res = restart_strata_service()
+                self._send_json(HTTPStatus.OK, res)
+                return
+            if self.path == "/api/bench":
+                if _BENCH_STATE["running"]:
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "message": "基准测试已在运行中"})
+                    return
+                _BENCH_STATE["running"] = True
+                _BENCH_STATE["output"] = "正在执行测试（预热 + 短对话 + 1K + 2.6K），约需 15–30 秒..."
+                _BENCH_STATE["ok"] = None
+                threading.Thread(target=_run_bench_worker, daemon=True).start()
+                self._send_json(HTTPStatus.OK, {"ok": True})
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not Found"})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+
+def main() -> int:
+    port = 8081
+    for a in sys.argv[1:]:
+        if a.isdigit():
+            port = int(a)
+            break
+    lan_ip = _get_lan_ip()
+    server = ThreadingHTTPServer(("0.0.0.0", port), TunerHandler)
+    print(f"Strata 性能调优 UI 已启动: http://127.0.0.1:{port} (局域网: http://{lan_ip}:{port})")
+    print(f"自动匹配 Strata 根目录: {STRATA_ROOT}")
+    print(f"自动匹配配置文件: {CONFIG_PATH}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

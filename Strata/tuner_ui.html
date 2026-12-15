@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Strata 性能调优 · 对齐 Basalt (RTX 20 系 / sm_75)</title>
+  <style>
+    :root {
+      --bg: #101217;
+      --card: #161922;
+      --card-2: #1c202b;
+      --border: #2a303e;
+      --text: #e6e9f0;
+      --muted: #8b93a7;
+      --gold: #f5a623;
+      --gold-hover: #ffb83d;
+      --green: #34d399;
+      --red: #f87171;
+      --blue: #60a5fa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1020px;
+      margin: 0 auto;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      margin-bottom: 14px;
+    }
+    .header h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+    }
+    .header .sub {
+      color: var(--muted);
+      font-size: 12px;
+      margin-top: 4px;
+    }
+    .btn-ghost {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 12px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .btn-ghost:hover { border-color: var(--gold); color: var(--gold); }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+    }
+    .card-highlight {
+      border-color: rgba(245, 166, 35, 0.4);
+      background: linear-gradient(180deg, rgba(245, 166, 35, 0.06), rgba(22, 25, 34, 0.95));
+    }
+    .card-title {
+      color: var(--gold);
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 12px;
+    }
+    .preset-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr auto;
+      gap: 12px;
+      align-items: end;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+    }
+    .field-row {
+      display: grid;
+      grid-template-columns: 155px 1fr;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 11px;
+    }
+    .field-label {
+      color: var(--text);
+      font-size: 12.5px;
+    }
+    .field-hint {
+      color: var(--muted);
+      font-size: 11.5px;
+      margin-left: 8px;
+    }
+    .input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    select, input[type="number"], input[type="text"] {
+      width: 100%;
+      background: #10131a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 9px;
+      font-size: 12.5px;
+      outline: none;
+    }
+    select:focus, input:focus { border-color: var(--gold); }
+    .hint-box {
+      font-size: 11.5px;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      margin-top: 10px;
+      line-height: 1.6;
+    }
+    .hint-box .warn { color: var(--gold); }
+    .telemetry-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+      font-size: 12px;
+      padding: 10px 14px;
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 14px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 8px;
+      border-radius: 99px;
+      font-size: 11.5px;
+      background: rgba(255,255,255,0.06);
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
+    .dot.off { background: var(--red); }
+    .adv-panel { display: none; }
+    .adv-panel.open { display: block; }
+    .chk-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .chk-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: #10131a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .btn-row { display: flex; gap: 10px; }
+    .btn-primary {
+      background: var(--gold);
+      color: #111;
+      border: none;
+      border-radius: 6px;
+      padding: 8px 18px;
+      font-weight: 600;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .btn-primary:hover { background: var(--gold-hover); }
+    .btn-secondary {
+      background: #232836;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 14px;
+      cursor: pointer;
+      font-size: 12.5px;
+    }
+    .btn-secondary:hover { border-color: var(--blue); color: var(--blue); }
+    .log-box {
+      background: #0b0d12;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+      max-height: 260px;
+      overflow-y: auto;
+      margin-top: 12px;
+    }
+    .advice-banner {
+      margin-top: 8px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .advice-banner strong { color: var(--gold); }
+    @media (max-width: 820px) {
+      .grid-2, .preset-row, .grid-4, .chk-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>Strata 性能调优</h1>
+        <div class="sub">对齐 Basalt 调优方式 · 适配 RTX 2070 Max-Q (sm_75) · 保存后写入 compact-32k.json 并支持一键重启测试</div>
+      </div>
+      <button class="btn-ghost" id="btnToggleAdv" onclick="toggleAdv()">高级参数 ›</button>
+    </div>
+
+    <div class="telemetry-bar" id="telemetryBar">
+      <span class="badge"><span class="dot" id="srvDot"></span><span id="srvText">检测服务中...</span></span>
+      <span id="gpuText">GPU 遥测加载中...</span>
+    </div>
+
+    <div class="telemetry-bar" id="wddmBar" style="justify-content:space-between; display:none;">
+      <span id="wddmText"></span>
+      <button class="btn-ghost" id="btnApplySuggested" style="display:none; border-color:var(--gold); color:var(--gold);" onclick="applySuggestedReserve()">一键按建议值调整并重启</button>
+    </div>
+
+    <div class="card card-highlight">
+      <div class="preset-row">
+        <div>
+          <div class="field-label" style="margin-bottom:5px;color:var(--gold)">① 优化目标</div>
+          <select id="presetSelect" onchange="applyPreset()">
+            <option value="custom">当前自定义配置</option>
+            <option value="extreme_igpu">极限性能（纯核显输出推荐：256 MiB + k8v4，实测 16.8–25.6 tok/s）</option>
+            <option value="golden_512">黄金稳态（外接屏/桌面高稳：512 MiB + k8v4，实测 14.8–18.1 tok/s）</option>
+            <option value="safe_1024">双屏保守（防 WDDM 抖动：1024 MiB + int8，实测 12.5 tok/s）</option>
+          </select>
+        </div>
+        <div>
+          <div class="field-label" style="margin-bottom:5px;color:var(--gold)">② 运行场景建议（核显 / 独显输出）</div>
+          <select id="displayMode" onchange="updateAdvice()">
+            <option value="igpu">仅内屏 / 核显输出（独显无外屏负载，可用 256 MiB）</option>
+            <option value="dgpu">外接显示器 / 双屏模式（独显带桌面，建议 ≥ 512–1024 MiB）</option>
+          </select>
+        </div>
+        <button class="btn-ghost" onclick="applyPreset(true)">应用推荐预设</button>
+      </div>
+      <div class="advice-banner" id="adviceBanner">正在分析当前参数与硬件匹配度...</div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">显存与上下文</div>
+        <div class="field-row">
+          <div class="field-label">KV 精度</div>
+          <div class="input-wrap">
+            <select id="kv" onchange="updateAdvice()">
+              <option value="k8v4">k8v4 实验（K INT8 + V 4-bit，20系推荐）</option>
+              <option value="int8">int8 推荐（精度与显存平衡）</option>
+              <option value="q4_0">q4_0 更省显存（4-bit 旋转量化）</option>
+              <option value="fp8">fp8（E4M3，与 int8 同字节）</option>
+              <option value="fp16">fp16 更高质量（显存翻倍）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">上下文上限</div>
+          <div class="input-wrap">
+            <select id="max_context" onchange="updateAdvice()">
+              <option value="8192">8K (8192)</option>
+              <option value="16384">16K (16384 · 省显存)</option>
+              <option value="32768">32K (32768 · 推荐)</option>
+              <option value="65536">64K (65536)</option>
+              <option value="131072">128K (131072)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">显存预留 (MiB)</div>
+          <div class="input-wrap">
+            <input type="number" id="vram_reserve_mib" min="32" max="4096" step="32" onchange="updateAdvice()" />
+            <span class="field-hint" style="white-space:nowrap">下限 256</span>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">内存保留 (GiB)</div>
+          <div class="input-wrap">
+            <input type="number" id="ram_keep_gib" min="2" max="16" step="1" onchange="updateAdvice()" />
+            <span class="field-hint" style="white-space:nowrap">32G建议≥4</span>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">PLE 词表 I/O</div>
+          <div class="input-wrap">
+            <select id="ple_io" onchange="updateAdvice()">
+              <option value="direct">direct（SSD 直读，不占内存，推荐）</option>
+              <option value="mmap">mmap（利用空闲内存页缓存）</option>
+            </select>
+          </div>
+        </div>
+        <div class="hint-box" id="vramHintBox"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">速度与网络服务</div>
+        <div class="field-row">
+          <div class="field-label">投机解码 (--spec)</div>
+          <div class="input-wrap">
+            <select id="spec" onchange="updateAdvice()">
+              <option value="3">3 tokens（单机混合实测最优）</option>
+              <option value="2">2 tokens（引擎默认）</option>
+              <option value="4">4 tokens</option>
+              <option value="0">关闭投机 (0)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">Prefill 分块</div>
+          <div class="input-wrap">
+            <select id="prefill" onchange="updateAdvice()">
+              <option value="4096">4096（8G显卡省缓冲最优）</option>
+              <option value="auto">动态分配 (auto)</option>
+              <option value="2048">2048（极省显存）</option>
+              <option value="8192">8192</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">预填充 CPU 分担</div>
+          <div class="input-wrap">
+            <select id="prefill_cpu_share">
+              <option value="auto">auto（自适应分担，推荐）</option>
+              <option value="0">0（全 GPU）</option>
+              <option value="30">30%</option>
+              <option value="50">50%</option>
+              <option value="70">70%</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">监听地址</div>
+          <div class="input-wrap">
+            <select id="host">
+              <option value="0.0.0.0">0.0.0.0（允许局域网访问）</option>
+              <option value="127.0.0.1">127.0.0.1（仅本机访问）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">服务端口</div>
+          <div class="input-wrap">
+            <input type="number" id="port" min="1024" max="65535" />
+          </div>
+        </div>
+        <div class="hint-box">
+          · <span class="warn">Prefill 4096</span> 相比 auto 可省出约 153 MiB 显存给 GPU 专家缓存。<br/>
+          · 本机实测显存频率甜点为 <span class="warn">6217–6317 MHz</span>（超出易触发 GDDR6 纠错反降速）。
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">思考强度（引擎思考参数）</div>
+      <div class="grid-4">
+        <div>
+          <div class="field-label" style="margin-bottom:5px">思考强度档位</div>
+          <select id="effort">
+            <option value="high">high（深度思考）</option>
+            <option value="medium">medium（均衡）</option>
+            <option value="low">low（快速响应）</option>
+            <option value="off">off（关闭）</option>
+          </select>
+        </div>
+        <div>
+          <div class="field-label" style="margin-bottom:5px">Thinking 默认开关</div>
+          <select id="thinking">
+            <option value="on">on（默认开启）</option>
+            <option value="off">off（默认直出答案）</option>
+          </select>
+        </div>
+        <div>
+          <div class="field-label" style="margin-bottom:5px">异步专家交换</div>
+          <select id="adapt_async">
+            <option value="1">1（开启异步不阻塞，推荐）</option>
+            <option value="0">0（同步阻塞）</option>
+          </select>
+        </div>
+        <div>
+          <div class="field-label" style="margin-bottom:5px">自适应换入频率</div>
+          <select id="adapt_every">
+            <option value="1">1（每轮快速适应，推荐）</option>
+            <option value="2">2（中等）</option>
+            <option value="4">4（保守）</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card adv-panel" id="advPanel">
+      <div class="card-title">高级：RTX 20 系 (sm_75) 内核与重叠开关</div>
+      <div class="chk-grid">
+        <label class="chk-item"><input type="checkbox" id="sm75_perf" /> STRATA_SM75_PERF (20系核心优化)</label>
+        <label class="chk-item"><input type="checkbox" id="bf16_tc" /> STRATA_BF16_TC (FP16 Tensor Core)</label>
+        <label class="chk-item"><input type="checkbox" id="select_simt" /> STRATA_SELECT_SIMT (QSA 分块打分)</label>
+        <label class="chk-item"><input type="checkbox" id="adapt_overlap" /> STRATA_ADAPT_OVERLAP (PCIe 重叠)</label>
+        <label class="chk-item"><input type="checkbox" id="pf_fused_sm75" /> STRATA_PF_FUSED_SM75 (融合 Prefill)</label>
+        <label class="chk-item"><input type="checkbox" id="qsa_k8v4_tc" /> STRATA_QSA_K8V4_TC (k8v4 Tensor Core)</label>
+      </div>
+      <div class="grid-2">
+        <div class="field-row">
+          <div class="field-label">单次交换槽位数</div>
+          <input type="number" id="adapt_swaps" min="16" max="256" />
+        </div>
+        <div class="field-row">
+          <div class="field-label">路由衰减系数</div>
+          <input type="number" id="adapt_decay" min="0.5" max="0.99" step="0.01" />
+        </div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <button class="btn-secondary" onclick="applyPresetValue('golden_512')">恢复黄金默认</button>
+      <div class="btn-row">
+        <button class="btn-secondary" onclick="saveOnly()">仅保存配置</button>
+        <button class="btn-secondary" onclick="runBench()">测试配置文件 (测速)</button>
+        <button class="btn-primary" onclick="saveAndRestart()">保存并重启 Strata</button>
+      </div>
+    </div>
+
+    <div class="log-box" id="logBox">就绪：修改任意参数后可点击「仅保存配置」、「保存并重启 Strata」或「测试配置文件」。</div>
+  </div>
+
+  <script>
+    const PRESETS = {
+      extreme_igpu: {
+        kv: "k8v4", max_context: 32768, vram_reserve_mib: 256, ram_keep_gib: 4, ple_io: "direct",
+        spec: 3, prefill: "4096", prefill_cpu_share: "auto", adapt_async: "1", adapt_every: 1,
+        sm75_perf: true, bf16_tc: true, select_simt: true, adapt_overlap: true, pf_fused_sm75: true, tc_sm75: true, qsa_k8v4_tc: true
+      },
+      golden_512: {
+        kv: "k8v4", max_context: 32768, vram_reserve_mib: 512, ram_keep_gib: 4, ple_io: "direct",
+        spec: 3, prefill: "4096", prefill_cpu_share: "auto", adapt_async: "1", adapt_every: 1,
+        sm75_perf: true, bf16_tc: true, select_simt: true, adapt_overlap: true, pf_fused_sm75: true, tc_sm75: true, qsa_k8v4_tc: true
+      },
+      safe_1024: {
+        kv: "int8", max_context: 32768, vram_reserve_mib: 1024, ram_keep_gib: 4, ple_io: "direct",
+        spec: 3, prefill: "4096", prefill_cpu_share: "auto", adapt_async: "1", adapt_every: 1,
+        sm75_perf: true, bf16_tc: true, select_simt: true, adapt_overlap: true, pf_fused_sm75: true, tc_sm75: true, qsa_k8v4_tc: false
+      }
+    };
+
+    function toggleAdv() {
+      const el = document.getElementById("advPanel");
+      el.classList.toggle("open");
+      document.getElementById("btnToggleAdv").textContent = el.classList.contains("open") ? "收起高级 ‹" : "高级参数 ›";
+    }
+
+    function fillForm(cfg) {
+      for (const k of ["kv", "max_context", "vram_reserve_mib", "ram_keep_gib", "ple_io", "spec", "prefill", "prefill_cpu_share", "host", "port", "effort", "thinking", "adapt_async", "adapt_every", "adapt_swaps", "adapt_decay"]) {
+        const el = document.getElementById(k);
+        if (el && cfg[k] !== undefined) el.value = String(cfg[k]);
+      }
+      for (const k of ["sm75_perf", "bf16_tc", "select_simt", "adapt_overlap", "pf_fused_sm75", "qsa_k8v4_tc"]) {
+        const el = document.getElementById(k);
+        if (el) el.checked = !!cfg[k];
+      }
+      updateAdvice();
+    }
+
+    function collectForm() {
+      return {
+        kv: document.getElementById("kv").value,
+        max_context: Number(document.getElementById("max_context").value),
+        vram_reserve_mib: Number(document.getElementById("vram_reserve_mib").value),
+        ram_keep_gib: Number(document.getElementById("ram_keep_gib").value),
+        ple_io: document.getElementById("ple_io").value,
+        spec: Number(document.getElementById("spec").value),
+        prefill: document.getElementById("prefill").value,
+        prefill_cpu_share: document.getElementById("prefill_cpu_share").value,
+        host: document.getElementById("host").value,
+        port: Number(document.getElementById("port").value),
+        effort: document.getElementById("effort").value,
+        thinking: document.getElementById("thinking").value,
+        adapt_async: document.getElementById("adapt_async").value,
+        adapt_every: Number(document.getElementById("adapt_every").value),
+        adapt_swaps: Number(document.getElementById("adapt_swaps").value),
+        adapt_decay: Number(document.getElementById("adapt_decay").value),
+        sm75_perf: document.getElementById("sm75_perf").checked,
+        bf16_tc: document.getElementById("bf16_tc").checked,
+        select_simt: document.getElementById("select_simt").checked,
+        adapt_overlap: document.getElementById("adapt_overlap").checked,
+        pf_fused_sm75: document.getElementById("pf_fused_sm75").checked,
+        tc_sm75: document.getElementById("pf_fused_sm75").checked,
+        qsa_k8v4_tc: document.getElementById("qsa_k8v4_tc").checked
+      };
+    }
+
+    function applyPresetValue(name) {
+      if (!PRESETS[name]) return;
+      fillForm(PRESETS[name]);
+      document.getElementById("presetSelect").value = name;
+    }
+
+    function applyPreset() {
+      const val = document.getElementById("presetSelect").value;
+      if (PRESETS[val]) applyPresetValue(val);
+    }
+
+    function updateAdvice() {
+      const vram = Number(document.getElementById("vram_reserve_mib").value || 256);
+      const ram = Number(document.getElementById("ram_keep_gib").value || 4);
+      const kv = document.getElementById("kv").value;
+      const mode = document.getElementById("displayMode").value;
+      const msgs = [];
+
+      if (mode === "dgpu" && vram < 512) {
+        msgs.push("⚠ 外接屏模式下显存预留 < 512 MiB 极易触发 WDDM 分页掉速，建议调至 512–1024。");
+      } else if (mode === "igpu" && vram === 256) {
+        msgs.push("✅ 核显模式 + 256 MiB 为本机实测极限配置（Prefill 780 tok/s，Decode 16.8–25.6 tok/s）。");
+      } else if (vram < 256) {
+        msgs.push("⚠ 显存预留低于 256 MiB 风险较高，首次加载或高并发可能触发 WDDM 卡顿。");
+      } else {
+        msgs.push("✅ 显存预留处于安全甜点区间。");
+      }
+
+      if (ram < 4) msgs.push("⚠ 内存保留 < 4 GiB 在 32G 机器上易触发页面交换卡死，建议设为 4。");
+      if (kv === "k8v4") msgs.push("💡 k8v4 兼顾 K 检索精度与 V 4-bit 省显存，20 系建议同步开启 QSA_K8V4_TC。");
+
+      document.getElementById("adviceBanner").innerHTML = "<strong>调优建议：</strong>" + msgs.join(" ");
+      document.getElementById("vramHintBox").innerHTML =
+        `· 当前 KV 格式 <span class="warn">${kv}</span>，显存预留 <span class="warn">${vram} MiB</span>，内存保留 <span class="warn">${ram} GiB</span>。<br/>` +
+        `· WDDM 红线：建议保留 ≥ 256 MiB（核显输出）或 ≥ 512 MiB（双屏输出），低于红线将导致 Decode 跌至 5–7 tok/s。`;
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch("/api/state");
+        const data = await res.json();
+        const st = data.status;
+        const dot = document.getElementById("srvDot");
+        const txt = document.getElementById("srvText");
+        if (st.service_online) {
+          dot.className = "dot on";
+          txt.textContent = `Strata 在线 (${st.model_id})`;
+        } else {
+          dot.className = "dot off";
+          txt.textContent = "Strata 离线 / 加载中";
+        }
+        const g = st.gpu;
+        if (g && g.ok) {
+          document.getElementById("gpuText").textContent =
+            `${g.name} · 显存 ${g.mem_used_mib}/${g.mem_total_mib} MiB · 利用率 ${g.util_pct}% · 核心 ${g.clk_gpu_mhz} MHz · 显存 ${g.clk_mem_mhz} MHz · ${g.temp_c}°C · ${g.power_w} W`;
+        }
+        const va = st.vram_alert;
+        const wBar = document.getElementById("wddmBar");
+        const wTxt = document.getElementById("wddmText");
+        const wBtn = document.getElementById("btnApplySuggested");
+        if (va) {
+          wBar.style.display = "flex";
+          if (va.level === "danger") {
+            wBar.style.borderColor = "var(--red)";
+            wTxt.innerHTML = `<span style="color:var(--red);font-weight:600">⚠ WDDM / 显存告警：</span>${va.summary}`;
+          } else if (va.level === "warn") {
+            wBar.style.borderColor = "var(--gold)";
+            wTxt.innerHTML = `<span style="color:var(--gold);font-weight:600">⚡ WDDM 提示：</span>${va.summary}`;
+          } else {
+            wBar.style.borderColor = "var(--border)";
+            wTxt.innerHTML = `<span style="color:var(--green)">✅ 显存日志正常：</span>${va.summary}`;
+          }
+          if (va.suggested_reserve) {
+            window._suggestedReserve = va.suggested_reserve;
+            wBtn.style.display = "inline-block";
+            wBtn.textContent = `一键设为 ${va.suggested_reserve} MiB 并重启`;
+          } else {
+            wBtn.style.display = "none";
+          }
+        }
+        if (data.bench && (data.bench.running || data.bench.output)) {
+          const box = document.getElementById("logBox");
+          if (box.textContent !== data.bench.output) {
+            box.textContent = data.bench.output;
+            box.scrollTop = box.scrollHeight;
+          }
+        }
+        return data;
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    async function applySuggestedReserve() {
+      if (!window._suggestedReserve) return;
+      document.getElementById("vram_reserve_mib").value = String(window._suggestedReserve);
+      updateAdvice();
+      await saveAndRestart();
+    }
+
+    async function saveOnly() {
+      const res = await fetch("/api/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(collectForm())
+      });
+      const data = await res.json();
+      document.getElementById("logBox").textContent = data.ok
+        ? "✅ 配置已写入 compact-32k.json！生效方式：点击「保存并重启 Strata」。"
+        : "❌ 保存失败: " + data.error;
+    }
+
+    async function saveAndRestart() {
+      document.getElementById("logBox").textContent = "正在写入配置并重启 Strata 服务，模型加载约需 15–25 秒...";
+      const res = await fetch("/api/restart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(collectForm())
+      });
+      const data = await res.json();
+      document.getElementById("logBox").textContent = data.ok ? "✅ " + data.message : "❌ 重启失败: " + data.error;
+    }
+
+    async function runBench() {
+      const res = await fetch("/api/bench", { method: "POST" });
+      const data = await res.json();
+      if (!data.ok) {
+        document.getElementById("logBox").textContent = "⚠ " + (data.message || data.error);
+      }
+    }
+
+    (async function init() {
+      const data = await refreshStatus();
+      if (data && data.config) fillForm(data.config);
+      setInterval(refreshStatus, 2500);
+    })();
+  </script>
+</body>
+</html>
