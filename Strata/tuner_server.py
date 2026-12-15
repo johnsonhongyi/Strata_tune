@@ -564,6 +564,19 @@ class TunerHandler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    if any(a in ("-h", "--help") for a in sys.argv[1:]):
+        print(
+            "Strata 统一调优控制台 (对齐 Basalt 性能调优)\n"
+            "用法:\n"
+            "  strata_tuner_ui.bat [PORT] [--autostart] [--strata-root DIR]\n"
+            "  python tuner_server.py [PORT] [--autostart] [--strata-root DIR]\n\n"
+            "选项:\n"
+            "  PORT              Web 控制台监听端口 (默认: 8081)\n"
+            "  --autostart       启动控制台时自动拉起 Strata (8080) 模型服务\n"
+            "  --strata-root DIR 手动指定 Strata 部署根目录 (默认自动探测)\n"
+            "  -h, --help        显示本帮助信息并退出"
+        )
+        return 0
     port = 8081
     autostart = "--autostart" in sys.argv[1:]
     for a in sys.argv[1:]:
