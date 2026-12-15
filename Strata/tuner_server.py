@@ -606,6 +606,8 @@ def _find_model_pack_assets(pack_dir: Path) -> dict[str, str]:
 
     matched_dir: Path | None = None
     for d in cand_dirs:
+        if not any(d.glob("*.gguf")):
+            continue
         dn = d.name.lower()
         if dn in pack_name or pack_name in dn or dn.replace("-", "_") in pack_name.replace("-", "_"):
             matched_dir = d
