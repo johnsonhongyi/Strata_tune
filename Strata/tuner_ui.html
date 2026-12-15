@@ -469,9 +469,16 @@
           </div>
         </div>
         <div class="field-row">
-          <div class="field-label">服务端口</div>
+          <div class="field-label">服务端口 (API)</div>
           <div class="input-wrap">
             <input type="number" id="port" min="1024" max="65535" />
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field-label">控制台端口 (UI)</div>
+          <div class="input-wrap">
+            <input type="number" id="tuner_port" min="1024" max="65535" style="max-width:120px;" />
+            <button class="btn-ghost" onclick="applyTunerPort()" style="white-space:nowrap;">应用并切换端口</button>
           </div>
         </div>
         <div class="hint-box">
@@ -719,7 +726,7 @@
           ? "高级：RTX 20 系 (sm_75) 内核与重叠开关"
           : `高级：GPU 内核与重叠开关（当前 ${gp.arch_label || "非 sm_75"}，无需开启 sm_75 专属开关）`;
       }
-      for (const k of ["kv", "max_context", "vram_reserve_mib", "ram_keep_gib", "ple_io", "spec", "prefill", "prefill_cpu_share", "pcie_frac", "vision_mode", "host", "port", "effort", "thinking", "adapt_async", "adapt_every", "adapt_swaps", "adapt_decay"]) {
+      for (const k of ["kv", "max_context", "vram_reserve_mib", "ram_keep_gib", "ple_io", "spec", "prefill", "prefill_cpu_share", "pcie_frac", "vision_mode", "host", "port", "tuner_port", "effort", "thinking", "adapt_async", "adapt_every", "adapt_swaps", "adapt_decay"]) {
         const el = document.getElementById(k);
         if (el && cfg[k] !== undefined) el.value = String(cfg[k]);
       }
@@ -1159,6 +1166,28 @@
       document.getElementById("vram_reserve_mib").value = String(window._suggestedReserve);
       updateAdvice();
       await saveAndRestart();
+    }
+
+    async function applyTunerPort() {
+      const p = Number(document.getElementById("tuner_port").value || 0);
+      if (p < 1024 || p > 65535) {
+        alert("请输入 1024–65535 之间的有效端口号");
+        return;
+      }
+      const res = await fetch("/api/tuner/port", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tuner_port: p })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        document.getElementById("logBox").textContent = "✅ " + data.message;
+        if (data.changed && data.new_url) {
+          setTimeout(() => { window.location.href = data.new_url; }, 1500);
+        }
+      } else {
+        alert("切换控制台端口失败: " + (data.error || "未知错误"));
+      }
     }
 
     async function saveOnly() {

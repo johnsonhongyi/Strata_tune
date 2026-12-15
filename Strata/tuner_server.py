@@ -443,6 +443,37 @@ if not PYTHON_EXE.exists():
 BENCH_SCRIPT = Path(__file__).resolve().parent / "bench_eval.py"
 HTML_PATH = Path(__file__).resolve().parent / "tuner_ui.html"
 BENCH_HISTORY_FILE = STRATA_ROOT / "bench_history.jsonl"
+TUNER_SETTINGS_FILE = STRATA_ROOT / "tuner_settings.json"
+
+
+def _load_tuner_port() -> int:
+    """读取持久化的调优控制台监听端口（默认 8081）。"""
+    try:
+        if TUNER_SETTINGS_FILE.is_file():
+            data = json.loads(TUNER_SETTINGS_FILE.read_text(encoding="utf-8"))
+            p = int(data.get("tuner_port", 8081))
+            if 1024 <= p <= 65535:
+                return p
+    except Exception:  # noqa: BLE001
+        pass
+    return 8081
+
+
+def _save_tuner_port(port: int) -> None:
+    """持久化保存调优控制台监听端口。"""
+    data: dict[str, Any] = {}
+    try:
+        if TUNER_SETTINGS_FILE.is_file():
+            data = json.loads(TUNER_SETTINGS_FILE.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        data = {}
+    data["tuner_port"] = int(port)
+    TUNER_SETTINGS_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+TUNER_PORT = _load_tuner_port()
+_HTTP_SERVER: ThreadingHTTPServer | None = None
+_RESTARTING_UI = False
 
 _STATE_LOCK = threading.Lock()
 _BENCH_STATE: dict[str, Any] = {"running": False, "output": "", "ok": None}
@@ -550,13 +581,13 @@ def set_autostart(enabled: bool) -> dict[str, Any]:
         if not pyw.is_file():
             pyw = PYTHON_EXE
         tuner_py = Path(__file__).resolve()
-        cmd = f'"{pyw}" "{tuner_py}" 8081 --autostart'
+        cmd = f'"{pyw}" "{tuner_py}" --autostart'
         vbs = (
             'Set WshShell = CreateObject("WScript.Shell")\n'
             f'WshShell.Run "{cmd.replace(chr(34), chr(34)+chr(34))}", 0, False\n'
         )
         STARTUP_VBS.write_text(vbs, encoding="utf-8")
-        return {"ok": True, "enabled": True, "message": "已开启开机静默自启（随系统登录后台托管 8081+8080）。"}
+        return {"ok": True, "enabled": True, "message": f"已开启开机静默自启（随系统登录后台托管 {TUNER_PORT}+8080）。"}
     if STARTUP_VBS.exists():
         STARTUP_VBS.unlink()
     return {"ok": True, "enabled": False, "message": "已关闭开机静默自启。"}
@@ -941,6 +972,7 @@ def read_config_summary() -> dict[str, Any]:
         "gpu_profile": GPU_PROFILE,
         "vram_tier": _build_vram_tier_recommendation(GPU_PROFILE),
         "api_key": str(raw.get("api_key", "")).strip(),
+        "tuner_port": TUNER_PORT,
         "service_url": f"http://{open_host}:{cfg_port}/",
         "lan_url": f"http://{_get_lan_ip()}:{cfg_port}/",
         "kv": _get_arg(args, "--kv", "k8v4" if is_sm75 else "int8"),
@@ -1414,6 +1446,47 @@ class TunerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         try:
+            if self.path == "/api/tuner/port":
+                global TUNER_PORT, _RESTARTING_UI
+                payload = self._read_json()
+                new_port = int(payload.get("tuner_port", 0))
+                if not (1024 <= new_port <= 65535):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "端口号必须在 1024–65535 之间"})
+                    return
+                if new_port == TUNER_PORT:
+                    self._send_json(HTTPStatus.OK, {"ok": True, "tuner_port": new_port, "changed": False, "message": f"控制台已在端口 {new_port} 运行"})
+                    return
+                if not _is_port_free(new_port):
+                    self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": f"端口 {new_port} 已被其他程序占用"})
+                    return
+                _save_tuner_port(new_port)
+                TUNER_PORT = new_port
+                new_url = f"http://127.0.0.1:{new_port}/"
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "tuner_port": new_port,
+                        "changed": True,
+                        "new_url": new_url,
+                        "message": f"已保存控制台端口 {new_port}，正在切换监听并跳转至 {new_url}",
+                    },
+                )
+
+                def _switch_port() -> None:
+                    global _RESTARTING_UI
+                    time.sleep(0.4)
+                    _RESTARTING_UI = True
+                    cmd = [sys.executable, str(Path(__file__).resolve()), str(new_port)]
+                    subprocess.Popen(
+                        cmd,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if "pythonw" in Path(sys.executable).name.lower() else 0,
+                    )
+                    if _HTTP_SERVER is not None:
+                        _HTTP_SERVER.shutdown()
+
+                threading.Thread(target=_switch_port, daemon=True).start()
+                return
             if self.path == "/api/models/select":
                 payload = self._read_json()
                 cfg = select_model(str(payload.get("id", "")))
@@ -1508,14 +1581,17 @@ def main() -> int:
             "  strata_tuner_silent.bat stop   停止后台静默运行的控制台与模型进程"
         )
         return 0
-    port = 8081
+    global TUNER_PORT, _HTTP_SERVER
+    port = TUNER_PORT
     autostart = "--autostart" in sys.argv[1:]
     for a in sys.argv[1:]:
         if a.isdigit():
             port = int(a)
+            TUNER_PORT = port
             break
     lan_ip = _get_lan_ip()
     server = ThreadingHTTPServer(("0.0.0.0", port), TunerHandler)
+    _HTTP_SERVER = server
     print(f"Strata 统一调优控制台已启动: http://127.0.0.1:{port} (局域网: http://{lan_ip}:{port})")
     print(f"自动匹配 Strata 根目录: {STRATA_ROOT}")
     print(f"自动匹配配置文件: {CONFIG_PATH}")
@@ -1526,7 +1602,8 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        _kill_all_strata()
+        if not _RESTARTING_UI:
+            _kill_all_strata()
         server.server_close()
     return 0
 

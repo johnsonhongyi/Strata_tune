@@ -10,8 +10,8 @@ if /i "%~1"=="-h" goto :show_help
 if /i "%~1"=="/?" goto :show_help
 if /i "%~1"=="stop" goto :stop_all
 
-start "" "%PYW_EXE%" "%TUNER_PY%" 8081 --autostart
-echo Started Strata Tuner UI (http://127.0.0.1:8081/) silently in background.
+start "" "%PYW_EXE%" "%TUNER_PY%" --autostart
+echo Started Strata Tuner UI silently in background (check tuner_service.log or configured port).
 timeout /t 2 >nul
 exit /b 0
 
