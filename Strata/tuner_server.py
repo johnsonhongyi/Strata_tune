@@ -199,10 +199,12 @@ def write_config_summary(payload: dict[str, Any]) -> dict[str, Any]:
         vision_mode = str(payload.get("vision_mode", "off"))
         if vision_mode in ("cpu", "gpu"):
             v_exe, v_mmproj = _find_vision_assets()
-            if v_exe and v_mmproj:
+            v_model = _get_arg(args, "--native") or _get_arg(args, "--model") or _get_arg(args, "--native-dense-gguf")
+            if v_exe and v_mmproj and v_model:
                 raw["vision"] = {
                     "exe": v_exe,
                     "mmproj": v_mmproj,
+                    "model": v_model,
                     "gpu": vision_mode == "gpu",
                     "elastic": vision_mode == "gpu",
                     "max_tokens": 1024 if vision_mode == "gpu" else 300,
