@@ -34,14 +34,18 @@ def _detect_strata_root() -> Path:
 
 
 def _detect_config_path(strata_root: Path) -> Path:
-    """自动发现 launch 目录下的主运行配置文件（优先 compact-*.json）。"""
+    """自动发现 launch 目录下的主运行配置文件（优先记忆的最后一次配置，其次 compact-*.json）。"""
     launch_dirs = [
         strata_root / "LocalAppData" / "Strata" / "launch",
         Path(os.environ.get("LOCALAPPDATA", "")) / "Strata" / "launch",
     ]
+    last_file = strata_root / "active_profile.txt"
+    last_name = last_file.read_text(encoding="utf-8").strip() if last_file.is_file() else ""
     for ldir in launch_dirs:
         if not ldir.exists():
             continue
+        if last_name and (ldir / last_name).is_file():
+            return ldir / last_name
         jsons = sorted(
             p for p in ldir.glob("*.json")
             if not p.name.endswith(".choices.json") and not p.name.endswith(".tmp")
@@ -224,6 +228,14 @@ def _list_profiles() -> list[dict[str, Any]]:
     return items
 
 
+def _remember_active_profile() -> None:
+    """持久化记住最后一次选中的配置文件名称，供重启或开机自启自动沿用。"""
+    try:
+        (STRATA_ROOT / "active_profile.txt").write_text(CONFIG_PATH.name, encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def select_profile(name: str) -> dict[str, Any]:
     """切换当前激活的配置文件。"""
     global CONFIG_PATH
@@ -232,6 +244,7 @@ def select_profile(name: str) -> dict[str, Any]:
     if not target.is_file():
         raise FileNotFoundError(f"配置文件不存在: {safe_name}")
     CONFIG_PATH = target
+    _remember_active_profile()
     return read_config_summary()
 
 
@@ -249,6 +262,7 @@ def save_as_profile(name: str, payload: dict[str, Any]) -> dict[str, Any]:
         base_raw["log"] = str(target.with_suffix(".engine.log"))
         target.write_text(json.dumps(base_raw, indent=1, ensure_ascii=False), encoding="utf-8")
         CONFIG_PATH = target
+        _remember_active_profile()
     return write_config_summary(payload)
 
 
@@ -358,6 +372,7 @@ def write_config_summary(payload: dict[str, Any]) -> dict[str, Any]:
         tmp_path = CONFIG_PATH.with_suffix(".json.tmp")
         tmp_path.write_text(json.dumps(raw, indent=1, ensure_ascii=False), encoding="utf-8")
         tmp_path.replace(CONFIG_PATH)
+        _remember_active_profile()
     return read_config_summary()
 
 
