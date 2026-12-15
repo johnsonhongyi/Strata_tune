@@ -223,6 +223,48 @@
       color: var(--muted);
     }
     .advice-banner strong { color: var(--gold); }
+    .model-info-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .model-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(245, 196, 81, 0.35);
+      background: rgba(245, 196, 81, 0.08);
+      color: var(--gold);
+      font-size: 12px;
+      cursor: help;
+      user-select: none;
+    }
+    .model-tooltip {
+      display: none;
+      position: absolute;
+      left: 0;
+      top: calc(100% + 8px);
+      z-index: 60;
+      width: 380px;
+      max-width: 85vw;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(245, 196, 81, 0.45);
+      background: #0c1222;
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+      color: var(--text);
+      font-size: 12px;
+      line-height: 1.6;
+      white-space: normal;
+      word-break: break-word;
+    }
+    .model-info-wrap:hover .model-tooltip,
+    .model-info-wrap:focus-within .model-tooltip {
+      display: block;
+    }
     @media (max-width: 820px) {
       .grid-2, .preset-row, .grid-4, .chk-grid { grid-template-columns: 1fr; }
     }
@@ -267,9 +309,13 @@
     <div class="card card-highlight">
       <div class="field-row" style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border);">
         <div class="field-label" style="color:var(--gold);font-weight:600">当前模型 (Model)</div>
-        <div class="input-wrap">
-          <select id="modelSelect" onchange="selectModel()" style="max-width:420px;"></select>
-          <span class="field-hint" id="modelHint">自动扫描已下载/已准备模型包</span>
+        <div class="input-wrap" style="flex-wrap:wrap;">
+          <select id="modelSelect" onchange="selectModel()" style="max-width:380px;"></select>
+          <span class="field-hint" id="modelStats">扫描中...</span>
+          <div class="model-info-wrap" tabindex="0">
+            <span class="model-pill">ⓘ 简介 / 擅长领域</span>
+            <div class="model-tooltip" id="modelTooltip">加载模型详情中...</div>
+          </div>
         </div>
       </div>
       <div class="field-row" style="margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border);">
@@ -889,10 +935,31 @@
       renderHistory([]);
     }
 
+    function updateModelMetaUI(m) {
+      const stats = document.getElementById("modelStats");
+      const tip = document.getElementById("modelTooltip");
+      if (!m) return;
+      if (stats) {
+        stats.textContent = `体积 ${m.size_gb || "?"} GiB · ${m.quant || "-"} · ${m.modality || "纯文本"}`;
+      }
+      if (tip) {
+        tip.innerHTML =
+          `<div style="color:var(--gold);font-weight:600;margin-bottom:4px;">${m.model_name || ""}</div>` +
+          `<div><b>占用空间：</b>${m.size_gb || "?"} GiB（含权重/Pack/视觉组件）</div>` +
+          `<div><b>量化与模态：</b>${m.quant || "-"} · ${m.modality || "纯文本"}</div>` +
+          `<div><b>擅长领域：</b>${m.domain || "-"}</div>` +
+          `<div style="margin-top:6px;color:var(--muted);">${m.summary || ""}</div>`;
+      }
+    }
+
     function renderModels(models) {
       const sel = document.getElementById("modelSelect");
       if (!sel || !Array.isArray(models)) return;
-      const sig = models.map(m => `${m.id}:${m.active ? 1 : 0}`).join("|");
+      window._modelsMap = {};
+      for (const m of models) window._modelsMap[m.id] = m;
+      const activeModel = models.find(m => m.active) || models[0];
+      updateModelMetaUI(activeModel);
+      const sig = models.map(m => `${m.id}:${m.active ? 1 : 0}:${m.size_gb}`).join("|");
       if (sel.dataset.sig === sig) return;
       sel.dataset.sig = sig;
       sel.innerHTML = "";
@@ -903,8 +970,6 @@
         if (m.active) opt.selected = true;
         sel.appendChild(opt);
       }
-      const hint = document.getElementById("modelHint");
-      if (hint) hint.textContent = `共发现 ${models.length} 个可用模型`;
     }
 
     async function selectModel() {

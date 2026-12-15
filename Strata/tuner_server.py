@@ -649,6 +649,68 @@ def _find_model_pack_assets(pack_dir: Path) -> dict[str, str]:
     }
 
 
+def _calc_model_size_gb(paths: list[str]) -> float:
+    """统计模型关联文件与目录的去重总磁盘占用 (GiB)。"""
+    seen: set[str] = set()
+    total = 0
+    for raw in paths:
+        if not raw:
+            continue
+        p = Path(raw)
+        if not p.exists():
+            continue
+        key = str(p.resolve()).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if p.is_file():
+                total += p.stat().st_size
+            elif p.is_dir():
+                for f in p.rglob("*"):
+                    if f.is_file():
+                        total += f.stat().st_size
+        except Exception:  # noqa: BLE001
+            continue
+    return round(total / (1024 ** 3), 1)
+
+
+def _describe_model(name: str, has_vision: bool, has_mtp: bool, size_gb: float) -> dict[str, str]:
+    """根据模型名称与资产自动生成量化等级、支持模态、擅长领域与简介。"""
+    low = name.lower()
+    quant = "未知"
+    for q in ("iq1_m", "ud-iq4_xs", "iq4_xs", "q4_k_xl", "q4_k_m", "q4_0", "q8_0", "bf16", "fp16"):
+        if q in low:
+            quant = q.upper()
+            break
+
+    if "coder" in low:
+        domain = "代码生成 · 工程级补全 · 长上下文编程与工具调用"
+        summary = (
+            f"{name} 偏重代码与工程推理（{quant} 量化，磁盘约 {size_gb} GiB）。"
+            f"在 8GB 显存下通过常驻热点专家 + 内存/SSD 分层流式加载运行，适合长上下文读码、重构与脚本编写。"
+        )
+    elif "qwen4-35b" in low or "35b" in low:
+        domain = "通用对话 · 逻辑推理 · 中文理解与图文多模态"
+        summary = (
+            f"{name} 为 35B-A3B MoE 通用主力模型（激活约 3B 参数，{quant} 量化，磁盘约 {size_gb} GiB）。"
+            f"兼顾中文/英文理解、逻辑分析与日常问答，精度较极低比特版本更高。"
+        )
+    else:
+        domain = "通用语言理解 · 推理与对话"
+        summary = f"{name}（{quant} 量化，磁盘约 {size_gb} GiB），支持 Strata 分层显存/内存混合推理。"
+
+    modality = "文本 + 图像 (Vision)" if has_vision else "纯文本"
+    if has_mtp:
+        summary += " 已启用 MTP 多步投机解码加速。"
+    return {
+        "quant": quant,
+        "modality": modality,
+        "domain": domain,
+        "summary": summary,
+    }
+
+
 def _scan_models() -> list[dict[str, Any]]:
     """扫描已配置的 launch 模型与 models/packs 下已准备好的模型包。"""
     models: list[dict[str, Any]] = []
@@ -665,14 +727,27 @@ def _scan_models() -> list[dict[str, Any]]:
                 pack_str = _get_arg(args, "--pack")
                 if pack_str:
                     seen_packs.add(str(Path(pack_str).resolve()).lower())
+                vis = raw.get("vision")
+                mmproj_str = str(vis.get("mmproj", "")) if isinstance(vis, dict) else ""
+                mtp_str = _get_arg(args, "--mtp")
+                size_gb = _calc_model_size_gb([
+                    pack_str,
+                    _get_arg(args, "--native"),
+                    _get_arg(args, "--ple-gguf"),
+                    mmproj_str,
+                ])
+                mname = str(raw.get("model_name", p.stem))
+                meta = _describe_model(mname, bool(mmproj_str), bool(mtp_str), size_gb)
                 models.append({
                     "id": f"profile:{p.name}",
-                    "label": f"{raw.get('model_name', p.stem)} ({p.name})",
-                    "model_name": str(raw.get("model_name", p.stem)),
+                    "label": f"{mname} ({p.name} · {size_gb} GiB)",
+                    "model_name": mname,
                     "profile_name": p.name,
                     "pack_dir": pack_str,
                     "active": p.resolve() == active_resolved,
                     "configured": True,
+                    "size_gb": size_gb,
+                    **meta,
                 })
             except Exception:  # noqa: BLE001
                 continue
@@ -693,14 +768,24 @@ def _scan_models() -> list[dict[str, Any]]:
             if resolved_key in seen_packs:
                 continue
             seen_packs.add(resolved_key)
+            assets = _find_model_pack_assets(pack_dir)
+            size_gb = _calc_model_size_gb([
+                str(pack_dir),
+                assets.get("native", ""),
+                assets.get("ple_gguf", ""),
+                assets.get("mmproj", ""),
+            ])
+            meta = _describe_model(pack_dir.name, bool(assets.get("mmproj")), False, size_gb)
             models.append({
                 "id": f"pack:{pack_dir.name}",
-                "label": f"{pack_dir.name} (已就绪 · 自动生成配置)",
+                "label": f"{pack_dir.name} ({size_gb} GiB · 自动生成配置)",
                 "model_name": pack_dir.name,
                 "profile_name": None,
                 "pack_dir": str(pack_dir),
                 "active": False,
                 "configured": False,
+                "size_gb": size_gb,
+                **meta,
             })
     return models
 
