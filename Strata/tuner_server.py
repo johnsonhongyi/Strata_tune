@@ -593,16 +593,44 @@ def set_autostart(enabled: bool) -> dict[str, Any]:
     return {"ok": True, "enabled": False, "message": "已关闭开机静默自启。"}
 
 
+def _profile_model_key(raw: dict[str, Any], fallback_stem: str = "") -> str:
+    """提取配置文件所属物理模型的唯一标识（优先 --pack 路径，其次 --native 路径，最后 model_name）。"""
+    args = list(raw.get("args") or [])
+    pack_str = _get_arg(args, "--pack")
+    if pack_str:
+        try:
+            return f"pack:{Path(pack_str).resolve()}".lower()
+        except Exception:  # noqa: BLE001
+            return f"pack:{pack_str}".lower()
+    native_str = _get_arg(args, "--native") or _get_arg(args, "--model") or _get_arg(args, "--native-dense-gguf")
+    if native_str:
+        try:
+            return f"native:{Path(native_str).resolve()}".lower()
+        except Exception:  # noqa: BLE001
+            return f"native:{native_str}".lower()
+    return f"name:{str(raw.get('model_name') or fallback_stem).strip()}".lower()
+
+
 def _list_profiles() -> list[dict[str, Any]]:
-    """列出 launch 目录下所有可用的 Strata 运行配置文件。"""
+    """列出 launch 目录下适配当前选中模型的运行配置文件。"""
     if not LAUNCH_DIR.exists():
         return []
+    active_key = ""
+    try:
+        if CONFIG_PATH.is_file():
+            active_raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            active_key = _profile_model_key(active_raw, CONFIG_PATH.stem)
+    except Exception:  # noqa: BLE001
+        active_key = ""
+
     items: list[dict[str, Any]] = []
     for p in sorted(LAUNCH_DIR.glob("*.json")):
         if p.name.endswith(".choices.json") or p.name.endswith(".tmp"):
             continue
         try:
             raw = json.loads(p.read_text(encoding="utf-8"))
+            if active_key and _profile_model_key(raw, p.stem) != active_key:
+                continue
             args = list(raw.get("args") or [])
             vis = raw.get("vision")
             v_mode = ("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict) and vis.get("mmproj") else "off"
@@ -745,8 +773,8 @@ def _describe_model(name: str, has_vision: bool, has_mtp: bool, size_gb: float) 
 
 
 def _scan_models() -> list[dict[str, Any]]:
-    """扫描已配置的 launch 模型与 models/packs 下已准备好的模型包。"""
-    models: list[dict[str, Any]] = []
+    """按物理模型去重扫描 launch 配置与 models/packs 下已准备好的模型包。"""
+    grouped: dict[str, dict[str, Any]] = {}
     seen_packs: set[str] = set()
     active_resolved = CONFIG_PATH.resolve()
 
@@ -757,33 +785,47 @@ def _scan_models() -> list[dict[str, Any]]:
             try:
                 raw = json.loads(p.read_text(encoding="utf-8"))
                 args = list(raw.get("args") or [])
+                mkey = _profile_model_key(raw, p.stem)
                 pack_str = _get_arg(args, "--pack")
                 if pack_str:
                     seen_packs.add(str(Path(pack_str).resolve()).lower())
-                vis = raw.get("vision")
-                mmproj_str = str(vis.get("mmproj", "")) if isinstance(vis, dict) else ""
-                mtp_str = _get_arg(args, "--mtp")
-                size_gb = _calc_model_size_gb([
-                    pack_str,
-                    _get_arg(args, "--native"),
-                    _get_arg(args, "--ple-gguf"),
-                    mmproj_str,
-                ])
-                mname = str(raw.get("model_name", p.stem))
-                meta = _describe_model(mname, bool(mmproj_str), bool(mtp_str), size_gb)
-                models.append({
-                    "id": f"profile:{p.name}",
-                    "label": f"{mname} ({p.name} · {size_gb} GiB)",
-                    "model_name": mname,
-                    "profile_name": p.name,
-                    "pack_dir": pack_str,
-                    "active": p.resolve() == active_resolved,
-                    "configured": True,
-                    "size_gb": size_gb,
-                    **meta,
-                })
+                is_active = p.resolve() == active_resolved
+                if mkey not in grouped:
+                    vis = raw.get("vision")
+                    mmproj_str = str(vis.get("mmproj", "")) if isinstance(vis, dict) else ""
+                    mtp_str = _get_arg(args, "--mtp")
+                    size_gb = _calc_model_size_gb([
+                        pack_str,
+                        _get_arg(args, "--native"),
+                        _get_arg(args, "--ple-gguf"),
+                        mmproj_str,
+                    ])
+                    mname = str(raw.get("model_name", p.stem))
+                    meta = _describe_model(mname, bool(mmproj_str), bool(mtp_str), size_gb)
+                    grouped[mkey] = {
+                        "id": f"model:{mkey}",
+                        "model_name": mname,
+                        "profile_name": p.name,
+                        "profile_count": 1,
+                        "pack_dir": pack_str,
+                        "active": is_active,
+                        "configured": True,
+                        "size_gb": size_gb,
+                        **meta,
+                    }
+                else:
+                    grouped[mkey]["profile_count"] += 1
+                    if is_active:
+                        grouped[mkey]["active"] = True
+                        grouped[mkey]["profile_name"] = p.name
             except Exception:  # noqa: BLE001
                 continue
+
+    models: list[dict[str, Any]] = []
+    for entry in grouped.values():
+        cnt = entry["profile_count"]
+        entry["label"] = f"{entry['model_name']} ({entry['size_gb']} GiB · {cnt} 套配置)"
+        models.append(entry)
 
     packs_roots = [
         STRATA_ROOT / "models" / "models" / "packs",
@@ -814,6 +856,7 @@ def _scan_models() -> list[dict[str, Any]]:
                 "label": f"{pack_dir.name} ({size_gb} GiB · 自动生成配置)",
                 "model_name": pack_dir.name,
                 "profile_name": None,
+                "profile_count": 0,
                 "pack_dir": str(pack_dir),
                 "active": False,
                 "configured": False,
@@ -826,6 +869,23 @@ def _scan_models() -> list[dict[str, Any]]:
 def select_model(model_id: str) -> dict[str, Any]:
     """切换当前模型；若该模型尚无 launch/*.json 配置，则自动按当前硬件分档生成。"""
     global CONFIG_PATH
+    if model_id.startswith("model:"):
+        target_key = model_id[len("model:"):]
+        if LAUNCH_DIR.exists():
+            candidates: list[Path] = []
+            for p in sorted(LAUNCH_DIR.glob("*.json")):
+                if p.name.endswith(".choices.json") or p.name.endswith(".tmp"):
+                    continue
+                try:
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    if _profile_model_key(raw, p.stem) == target_key:
+                        candidates.append(p)
+                except Exception:  # noqa: BLE001
+                    continue
+            if candidates:
+                chosen = next((c for c in candidates if c.resolve() == CONFIG_PATH.resolve()), candidates[0])
+                return select_profile(chosen.name)
+        raise FileNotFoundError(f"未找到模型对应的配置文件: {target_key}")
     if model_id.startswith("profile:"):
         return select_profile(model_id[len("profile:"):])
     if not model_id.startswith("pack:"):
@@ -1509,7 +1569,7 @@ class TunerHandler(BaseHTTPRequestHandler):
             if self.path == "/api/profiles/save_as":
                 payload = self._read_json()
                 cfg = save_as_profile(str(payload.get("name", "")), payload.get("config") or {})
-                self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg, "profiles": _list_profiles(), "active_profile": CONFIG_PATH.name})
+                self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg, "profiles": _list_profiles(), "models": _scan_models(), "active_profile": CONFIG_PATH.name})
                 return
             if self.path == "/api/save":
                 payload = self._read_json()
