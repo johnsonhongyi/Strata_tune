@@ -391,7 +391,8 @@ def _kill_all_strata() -> None:
         _MANAGED_PROC = None
     ps_kill = (
         "Get-CimInstance Win32_Process | "
-        "Where-Object { ($_.Name -in @('strata.exe','strata-vision.exe')) -or ($_.CommandLine -match 'strata.*serve') } | "
+        "Where-Object { ($_.CommandLine -notmatch 'tuner_server') -and "
+        "(($_.Name -in @('strata.exe','strata-vision.exe')) -or ($_.CommandLine -match 'strata(\\.exe)?\\s+serve\\b')) } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     subprocess.run(["powershell", "-NoProfile", "-Command", ps_kill], capture_output=True, timeout=10)
