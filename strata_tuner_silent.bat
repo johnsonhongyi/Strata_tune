@@ -5,11 +5,22 @@ if not exist "%PYW_EXE%" set "PYW_EXE=%BASE_DIR%terminal\current\python\pythonw.
 set "TUNER_PY=%BASE_DIR%Strata\tuner_server.py"
 if not exist "%TUNER_PY%" set "TUNER_PY=%BASE_DIR%tuner_server.py"
 
+if /i "%~1"=="--help" goto :show_help
+if /i "%~1"=="-h" goto :show_help
+if /i "%~1"=="/?" goto :show_help
 if /i "%~1"=="stop" goto :stop_all
 
 start "" "%PYW_EXE%" "%TUNER_PY%" 8081 --autostart
 echo Started Strata Tuner UI (http://127.0.0.1:8081/) silently in background.
 timeout /t 2 >nul
+exit /b 0
+
+:show_help
+echo Strata Silent Background Launcher (Port 8081 + 8080)
+echo Usage:
+echo   strata_tuner_silent.bat           Start Tuner UI (8081) and Strata (8080) silently without console window
+echo   strata_tuner_silent.bat stop      Stop background Tuner UI, Strata, and Vision processes
+echo   strata_tuner_silent.bat --help    Show this help message
 exit /b 0
 
 :stop_all
