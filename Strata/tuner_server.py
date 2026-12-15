@@ -736,38 +736,167 @@ def _calc_model_size_gb(paths: list[str]) -> float:
     return round(total / (1024 ** 3), 1)
 
 
-def _describe_model(name: str, has_vision: bool, has_mtp: bool, size_gb: float) -> dict[str, str]:
-    """根据模型名称与资产自动生成量化等级、支持模态、擅长领域与简介。"""
-    low = name.lower()
+_GGUF_META_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _read_gguf_metadata(gguf_path: str) -> dict[str, Any]:
+    """零依赖读取 GGUF 文件头元数据（名称、架构、原生上下文、层数、专家数、量化作者与标签）。"""
+    if not gguf_path:
+        return {}
+    p = Path(gguf_path)
+    if not p.is_file():
+        return {}
+    try:
+        st = p.stat()
+        cache_key = f"{p.resolve()}:{st.st_mtime_ns}:{st.st_size}"
+    except Exception:  # noqa: BLE001
+        return {}
+    if cache_key in _GGUF_META_CACHE:
+        return _GGUF_META_CACHE[cache_key]
+
+    import struct
+
+    fmts = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+    out: dict[str, Any] = {}
+    try:
+        with p.open("rb") as f:
+            hdr = f.read(24)
+            if len(hdr) < 24:
+                return {}
+            magic, _ver, _n_t, n_kv = struct.unpack("<4sIQQ", hdr)
+            if magic != b"GGUF":
+                return {}
+
+            def r_str() -> str:
+                n = struct.unpack("<Q", f.read(8))[0]
+                return f.read(n).decode("utf-8", "replace")
+
+            def skip_str() -> None:
+                n = struct.unpack("<Q", f.read(8))[0]
+                f.seek(n, 1)
+
+            def r_val(t: int, keep: bool = True) -> Any:
+                if t in fmts:
+                    sz = struct.calcsize("<" + fmts[t])
+                    raw_b = f.read(sz)
+                    return struct.unpack("<" + fmts[t], raw_b)[0] if keep and len(raw_b) == sz else None
+                if t == 8:
+                    return r_str() if keep else (skip_str(), None)[1]
+                if t == 9:
+                    et, cnt = struct.unpack("<IQ", f.read(12))
+                    if et in fmts and cnt > 32:
+                        f.seek(struct.calcsize("<" + fmts[et]) * cnt, 1)
+                        return None
+                    vals = [r_val(et, keep and cnt <= 32) for _ in range(cnt)]
+                    return vals if keep and cnt <= 32 else None
+                return None
+
+            for _ in range(min(n_kv, 512)):
+                k = r_str()
+                t = struct.unpack("<I", f.read(4))[0]
+                keep = not k.startswith("tokenizer.ggml.")
+                v = r_val(t, keep)
+                if keep and v is not None:
+                    out[k] = v
+    except Exception:  # noqa: BLE001
+        out = {}
+    _GGUF_META_CACHE[cache_key] = out
+    return out
+
+
+def _inspect_chat_template_caps(pack_dir: str) -> list[str]:
+    """从分词器 chat_template.jinja 自动探测思考模式与工具调用能力。"""
+    caps: list[str] = []
+    if not pack_dir:
+        return caps
+    tpl = Path(pack_dir) / "tokenizer" / "chat_template.jinja"
+    if not tpl.is_file():
+        return caps
+    try:
+        txt = tpl.read_text(encoding="utf-8", errors="replace")
+        if "<think>" in txt or "enable_thinking" in txt:
+            caps.append("深度思考")
+        if "<tool_call>" in txt or "tools" in txt:
+            caps.append("工具调用")
+    except Exception:  # noqa: BLE001
+        pass
+    return caps
+
+
+def _describe_model(
+    name: str,
+    has_vision: bool,
+    has_mtp: bool,
+    size_gb: float,
+    native_path: str = "",
+    pack_dir: str = "",
+) -> dict[str, Any]:
+    """优先从 GGUF 文件头与 chat_template.jinja 自动提取模型架构、上下文、量化、能力与简介。"""
+    gguf_meta = _read_gguf_metadata(native_path)
+    arch = str(gguf_meta.get("general.architecture", "")).strip()
+    display_name = str(gguf_meta.get("general.name", "")).strip() or name
+    size_label = str(gguf_meta.get("general.size_label", "")).strip()
+    quant_by = str(gguf_meta.get("general.quantized_by", "")).strip()
+    desc_raw = str(gguf_meta.get("general.description", "")).strip()
+    tags = [str(t).lower() for t in (gguf_meta.get("general.tags") or []) if isinstance(t, str)]
+
+    native_ctx = 0
+    blocks = 0
+    experts = 0
+    experts_used = 0
+    for k, v in gguf_meta.items():
+        if k.endswith(".context_length") and isinstance(v, int):
+            native_ctx = v
+        elif k.endswith(".block_count") and isinstance(v, int):
+            blocks = v
+        elif k.endswith(".expert_count") and isinstance(v, int):
+            experts = v
+        elif k.endswith(".expert_used_count") and isinstance(v, int):
+            experts_used = v
+
+    low = f"{name} {display_name} {' '.join(tags)}".lower()
     quant = "未知"
     for q in ("iq1_m", "ud-iq4_xs", "iq4_xs", "q4_k_xl", "q4_k_m", "q4_0", "q8_0", "bf16", "fp16"):
         if q in low:
             quant = q.upper()
             break
 
-    if "coder" in low:
-        domain = "代码生成 · 工程级补全 · 长上下文编程与工具调用"
-        summary = (
-            f"{name} 偏重代码与工程推理（{quant} 量化，磁盘约 {size_gb} GiB）。"
-            f"在 8GB 显存下通过常驻热点专家 + 内存/SSD 分层流式加载运行，适合长上下文读码、重构与脚本编写。"
-        )
-    elif "qwen4-35b" in low or "35b" in low:
-        domain = "通用对话 · 逻辑推理 · 中文理解与图文多模态"
-        summary = (
-            f"{name} 为 35B-A3B MoE 通用主力模型（激活约 3B 参数，{quant} 量化，磁盘约 {size_gb} GiB）。"
-            f"兼顾中文/英文理解、逻辑分析与日常问答，精度较极低比特版本更高。"
-        )
+    caps = _inspect_chat_template_caps(pack_dir)
+    if has_vision:
+        caps.append("图像视觉")
+    if has_mtp:
+        caps.append("MTP 投机加速")
+
+    domain_parts: list[str] = []
+    if "code" in tags or "coder" in low:
+        domain_parts.append("代码生成与工程编程")
     else:
-        domain = "通用语言理解 · 推理与对话"
-        summary = f"{name}（{quant} 量化，磁盘约 {size_gb} GiB），支持 Strata 分层显存/内存混合推理。"
+        domain_parts.append("通用对话与综合推理")
+    if experts > 0:
+        domain_parts.append(f"MoE 混合专家 ({experts}选{experts_used or '?'})")
+    if caps:
+        domain_parts.extend(caps)
+    domain = " · ".join(domain_parts)
+
+    arch_bits = [b for b in (arch, f"{blocks}层" if blocks else "", size_label) if b]
+    ctx_txt = f"{native_ctx // 1024}K" if native_ctx >= 1024 else (str(native_ctx) if native_ctx else "未知")
+    summary_parts = [f"{display_name}"]
+    if arch_bits:
+        summary_parts.append(f"架构 {' / '.join(arch_bits)}")
+    if native_ctx:
+        summary_parts.append(f"原生上下文 {ctx_txt}")
+    if quant_by:
+        summary_parts.append(f"量化来源 {quant_by}")
+    if desc_raw:
+        summary_parts.append(desc_raw)
+    summary = "；".join(summary_parts) + f"。磁盘占用 {size_gb} GiB。"
 
     modality = "文本 + 图像 (Vision)" if has_vision else "纯文本"
-    if has_mtp:
-        summary += " 已启用 MTP 多步投机解码加速。"
     return {
         "quant": quant,
         "modality": modality,
         "domain": domain,
+        "native_context": native_ctx,
         "summary": summary,
     }
 
@@ -794,14 +923,15 @@ def _scan_models() -> list[dict[str, Any]]:
                     vis = raw.get("vision")
                     mmproj_str = str(vis.get("mmproj", "")) if isinstance(vis, dict) else ""
                     mtp_str = _get_arg(args, "--mtp")
+                    native_str = _get_arg(args, "--native") or _get_arg(args, "--model") or _get_arg(args, "--native-dense-gguf")
                     size_gb = _calc_model_size_gb([
                         pack_str,
-                        _get_arg(args, "--native"),
+                        native_str,
                         _get_arg(args, "--ple-gguf"),
                         mmproj_str,
                     ])
                     mname = str(raw.get("model_name", p.stem))
-                    meta = _describe_model(mname, bool(mmproj_str), bool(mtp_str), size_gb)
+                    meta = _describe_model(mname, bool(mmproj_str), bool(mtp_str), size_gb, native_str, pack_str)
                     grouped[mkey] = {
                         "id": f"model:{mkey}",
                         "model_name": mname,
@@ -850,7 +980,14 @@ def _scan_models() -> list[dict[str, Any]]:
                 assets.get("ple_gguf", ""),
                 assets.get("mmproj", ""),
             ])
-            meta = _describe_model(pack_dir.name, bool(assets.get("mmproj")), False, size_gb)
+            meta = _describe_model(
+                pack_dir.name,
+                bool(assets.get("mmproj")),
+                False,
+                size_gb,
+                assets.get("native", ""),
+                str(pack_dir),
+            )
             models.append({
                 "id": f"pack:{pack_dir.name}",
                 "label": f"{pack_dir.name} ({size_gb} GiB · 自动生成配置)",
