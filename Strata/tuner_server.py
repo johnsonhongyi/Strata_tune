@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.request
 from collections import deque
 from http import HTTPStatus
@@ -473,8 +474,15 @@ def query_hardware_status() -> dict[str, Any]:
     }
 
 
-def _kill_all_strata() -> None:
-    """清理所有托管及外部残留的 Strata 推理/视觉进程，避免端口冲突。"""
+def _is_port_free(port: int) -> bool:
+    """检查本地指定 TCP 端口是否已处于空闲可绑定状态。"""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.3)
+        return s.connect_ex(("127.0.0.1", port)) != 0
+
+
+def _kill_all_strata(port: int = 8080) -> None:
+    """清理所有托管及占用目标端口的 Strata 进程，并等待端口完全释放。"""
     global _MANAGED_PROC
     with _PROC_LOCK:
         if _MANAGED_PROC is not None and _MANAGED_PROC.poll() is None:
@@ -485,12 +493,18 @@ def _kill_all_strata() -> None:
                 pass
         _MANAGED_PROC = None
     ps_kill = (
+        f"$p = {int(port)}; "
+        "$portPids = @(Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess); "
         "Get-CimInstance Win32_Process | "
         "Where-Object { ($_.CommandLine -notmatch 'tuner_server') -and "
-        "(($_.Name -in @('strata.exe','strata-vision.exe')) -or ($_.CommandLine -match 'strata(\\.exe)?\\s+serve\\b')) } | "
+        "(($_.ProcessId -in $portPids) -or ($_.Name -in @('strata.exe','strata-vision.exe')) -or ($_.CommandLine -match 'strata(\\.exe|\\.py)?\\s+serve\\b')) } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
     subprocess.run(["powershell", "-NoProfile", "-Command", ps_kill], capture_output=True, timeout=10)
+    for _ in range(25):
+        if _is_port_free(port):
+            break
+        time.sleep(0.2)
 
 
 def _stream_reader(proc: subprocess.Popen[str]) -> None:
@@ -508,7 +522,8 @@ def _stream_reader(proc: subprocess.Popen[str]) -> None:
 
 def stop_strata_service() -> dict[str, Any]:
     """停止当前运行中的 Strata 模型服务。"""
-    _kill_all_strata()
+    cfg = read_config_summary()
+    _kill_all_strata(int(cfg.get("port", 8080)))
     _LOG_RING.append("[tuner] Strata 服务已停止。")
     return {"ok": True, "message": "Strata 服务已停止，显存与端口已释放。"}
 
@@ -516,10 +531,10 @@ def stop_strata_service() -> dict[str, Any]:
 def start_strata_service() -> dict[str, Any]:
     """清理冲突进程并以统一托管模式启动 Strata，实时捕获控制台日志。"""
     global _MANAGED_PROC
-    _kill_all_strata()
     cfg = read_config_summary()
     port = int(cfg.get("port", 8080))
     host = str(cfg.get("host", "0.0.0.0"))
+    _kill_all_strata(port)
 
     env = os.environ.copy()
     env["STRATA_DATA_DIR"] = str(STRATA_ROOT)
