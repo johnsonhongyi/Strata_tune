@@ -17,6 +17,14 @@ if hasattr(sys.stderr, "reconfigure"):
 
 def _detect_runtime() -> tuple[str, str, Path]:
     """从环境变量或相对目录的 launch/*.json 自动读取 API URL、模型 ID 与日志路径。"""
+    active_cfg = os.environ.get("STRATA_ACTIVE_CONFIG", "").strip()
+    if active_cfg and Path(active_cfg).is_file():
+        cfg_path = Path(active_cfg)
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        port = int(cfg.get("port", 8080))
+        model_id = str(cfg.get("model_name", "qwen4-35b-a3b-compact"))
+        log_path = Path(cfg["log"]) if cfg.get("log") else cfg_path.with_suffix(".engine.log")
+        return f"http://127.0.0.1:{port}/v1/chat/completions", model_id, log_path
     here = Path(__file__).resolve().parent
     roots = [
         Path(os.environ["STRATA_DATA_DIR"]) if os.environ.get("STRATA_DATA_DIR") else None,

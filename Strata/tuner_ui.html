@@ -249,6 +249,14 @@
     </div>
 
     <div class="card card-highlight">
+      <div class="field-row" style="margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border);">
+        <div class="field-label" style="color:var(--gold);font-weight:600">配置文件 (Profile)</div>
+        <div class="input-wrap">
+          <select id="profileSelect" onchange="selectProfile()" style="max-width:340px;"></select>
+          <button class="btn-ghost" onclick="saveAsProfile()">另存为新配置</button>
+          <span class="field-hint" id="profileHint">支持多套场景配置随时切换</span>
+        </div>
+      </div>
       <div class="preset-row">
         <div>
           <div class="field-label" style="margin-bottom:5px;color:var(--gold)">① 优化目标</div>
@@ -600,6 +608,56 @@
       }
     }
 
+    function renderProfiles(profiles, activeName) {
+      const sel = document.getElementById("profileSelect");
+      if (!sel || !Array.isArray(profiles)) return;
+      const sig = profiles.map(p => `${p.name}:${p.kv}:${p.max_context}:${p.vram_reserve_mib}`).join("|") + "::" + activeName;
+      if (sel.dataset.sig === sig) return;
+      sel.dataset.sig = sig;
+      sel.innerHTML = "";
+      for (const p of profiles) {
+        const opt = document.createElement("option");
+        opt.value = p.name;
+        opt.textContent = `${p.name} (${p.kv} · ${Math.round(p.max_context/1024)}K · 留${p.vram_reserve_mib}M · ${p.vision_mode})`;
+        if (p.name === activeName) opt.selected = true;
+        sel.appendChild(opt);
+      }
+    }
+
+    async function selectProfile() {
+      const name = document.getElementById("profileSelect").value;
+      if (!name) return;
+      const res = await fetch("/api/profiles/select", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        fillForm(data.config);
+        renderProfiles(data.profiles, data.active_profile);
+        document.getElementById("logBox").textContent = `✅ 已切换至配置文件: ${data.active_profile}（点击「保存并启动 / 重启 Strata」即可按此配置运行）。`;
+      }
+    }
+
+    async function saveAsProfile() {
+      const name = prompt("请输入新配置文件名称（例如：compact-16k-fast 或 compact-64k-vision）：", "compact-16k-fast");
+      if (!name || !name.trim()) return;
+      const res = await fetch("/api/profiles/save_as", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), config: collectForm() })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        fillForm(data.config);
+        renderProfiles(data.profiles, data.active_profile);
+        document.getElementById("logBox").textContent = `✅ 已另存并切换至新配置文件: ${data.active_profile}`;
+      } else {
+        alert("另存失败: " + (data.error || "未知错误"));
+      }
+    }
+
     async function refreshStatus() {
       try {
         // 若用户正在鼠标选中页面文本，跳过本轮 DOM 覆盖以防打断复制
@@ -646,6 +704,7 @@
             wBtn.style.display = "none";
           }
         }
+        if (data.profiles) renderProfiles(data.profiles, data.active_profile);
         if (data.console_logs !== undefined) _lastConsole = data.console_logs;
         if (data.bench && (data.bench.running || data.bench.output)) _lastBench = data.bench.output;
         const box = document.getElementById("logBox");

@@ -65,6 +65,7 @@ def _get_lan_ip() -> str:
 
 STRATA_ROOT = _detect_strata_root()
 CONFIG_PATH = _detect_config_path(STRATA_ROOT)
+LAUNCH_DIR = CONFIG_PATH.parent
 STRATA_PY = STRATA_ROOT / "terminal" / "current" / "strata.py"
 PYTHON_EXE = STRATA_ROOT / "terminal" / "current" / "python" / "python.exe"
 if not PYTHON_EXE.exists():
@@ -157,6 +158,60 @@ def _find_vision_assets(args: list[str] | None = None) -> tuple[str, str]:
                 if out_gguf.is_file():
                     mmproj_path = str(out_gguf)
     return exe_path, mmproj_path
+
+
+def _list_profiles() -> list[dict[str, Any]]:
+    """列出 launch 目录下所有可用的 Strata 运行配置文件。"""
+    if not LAUNCH_DIR.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    for p in sorted(LAUNCH_DIR.glob("*.json")):
+        if p.name.endswith(".choices.json") or p.name.endswith(".tmp"):
+            continue
+        try:
+            raw = json.loads(p.read_text(encoding="utf-8"))
+            args = list(raw.get("args") or [])
+            vis = raw.get("vision")
+            v_mode = ("gpu" if vis.get("gpu") else "cpu") if isinstance(vis, dict) and vis.get("mmproj") else "off"
+            items.append({
+                "name": p.name,
+                "active": p.resolve() == CONFIG_PATH.resolve(),
+                "kv": _get_arg(args, "--kv", "k8v4"),
+                "max_context": int(_get_arg(args, "--max-context", "32768") or 32768),
+                "vram_reserve_mib": int(_get_arg(args, "--vram-reserve-mib", "256") or 256),
+                "vision_mode": v_mode,
+            })
+        except Exception:  # noqa: BLE001
+            continue
+    return items
+
+
+def select_profile(name: str) -> dict[str, Any]:
+    """切换当前激活的配置文件。"""
+    global CONFIG_PATH
+    safe_name = Path(name).name
+    target = LAUNCH_DIR / safe_name
+    if not target.is_file():
+        raise FileNotFoundError(f"配置文件不存在: {safe_name}")
+    CONFIG_PATH = target
+    return read_config_summary()
+
+
+def save_as_profile(name: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """将当前配置另存为新的 Profile 文件并切换激活。"""
+    global CONFIG_PATH
+    stem = re.sub(r"[^a-zA-Z0-9._-]+", "-", name.strip()).strip("-")
+    if not stem:
+        raise ValueError("配置名称不能为空")
+    if not stem.endswith(".json"):
+        stem += ".json"
+    target = LAUNCH_DIR / stem
+    with _STATE_LOCK:
+        base_raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        base_raw["log"] = str(target.with_suffix(".engine.log"))
+        target.write_text(json.dumps(base_raw, indent=1, ensure_ascii=False), encoding="utf-8")
+        CONFIG_PATH = target
+    return write_config_summary(payload)
 
 
 def read_config_summary() -> dict[str, Any]:
@@ -489,6 +544,7 @@ def _run_bench_worker() -> None:
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["STRATA_DATA_DIR"] = str(STRATA_ROOT)
+        env["STRATA_ACTIVE_CONFIG"] = str(CONFIG_PATH)
         res = subprocess.run(
             [str(PYTHON_EXE), str(BENCH_SCRIPT), "ui_test", "--quick"],
             capture_output=True,
@@ -542,6 +598,8 @@ class TunerHandler(BaseHTTPRequestHandler):
                 HTTPStatus.OK,
                 {
                     "config": read_config_summary(),
+                    "profiles": _list_profiles(),
+                    "active_profile": CONFIG_PATH.name,
                     "status": query_hardware_status(),
                     "bench": dict(_BENCH_STATE),
                     "managed_alive": managed_alive,
@@ -553,6 +611,16 @@ class TunerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         try:
+            if self.path == "/api/profiles/select":
+                payload = self._read_json()
+                cfg = select_profile(str(payload.get("name", "")))
+                self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg, "profiles": _list_profiles(), "active_profile": CONFIG_PATH.name})
+                return
+            if self.path == "/api/profiles/save_as":
+                payload = self._read_json()
+                cfg = save_as_profile(str(payload.get("name", "")), payload.get("config") or {})
+                self._send_json(HTTPStatus.OK, {"ok": True, "config": cfg, "profiles": _list_profiles(), "active_profile": CONFIG_PATH.name})
+                return
             if self.path == "/api/save":
                 payload = self._read_json()
                 saved = write_config_summary(payload)
