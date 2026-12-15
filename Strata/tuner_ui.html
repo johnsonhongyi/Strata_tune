@@ -1023,8 +1023,29 @@
       }
     }
 
+    function suggestProfileName() {
+      const cfg = collectForm();
+      const rawBase = (window._activeConfigName || "").replace(/\.json$/i, "");
+      const modelTag = (rawBase.split("-")[0] || "strata").toLowerCase().replace(/[^a-z0-9_]+/g, "");
+      const ctxVal = Number(cfg.max_context || 32768);
+      const ctxTag = ctxVal >= 1048576 && ctxVal % 1048576 === 0
+        ? `${ctxVal / 1048576}m`
+        : `${Math.round(ctxVal / 1024)}k`;
+      const visTag = cfg.vision_mode && cfg.vision_mode !== "off" ? cfg.vision_mode : "novis";
+      const base = `${modelTag}-${ctxTag}-${cfg.kv}-r${cfg.vram_reserve_mib}m-${visTag}`;
+      const existing = new Set(
+        Array.from(document.getElementById("profileSelect")?.options || []).map(o => o.value.toLowerCase())
+      );
+      if (!existing.has(`${base}.json`)) return base;
+      for (let i = 2; i < 100; i++) {
+        if (!existing.has(`${base}-v${i}.json`)) return `${base}-v${i}`;
+      }
+      return `${base}-${Date.now()}`;
+    }
+
     async function saveAsProfile() {
-      const name = prompt("请输入新配置文件名称（例如：compact-16k-fast 或 compact-64k-vision）：", "compact-16k-fast");
+      const suggested = suggestProfileName();
+      const name = prompt(`请输入新配置文件名称（已按当前参数自动生成）：`, suggested);
       if (!name || !name.trim()) return;
       const res = await fetch("/api/profiles/save_as", {
         method: "POST",
