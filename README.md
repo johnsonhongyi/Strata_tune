@@ -31,6 +31,10 @@ Strata_tune/
 
 ## 版本更新记录
 
+### v1.6.0 (2026-12-15)
+- **显卡显存分档推荐与一键最优预设**：结合 Strata 引擎官方显存容量模型（`qwen4_fit` 专家槽位与 KV 字节开销）及 WDDM 显存安全余量最佳实践，在 `tuner_server.py` 与 `tuner_ui.html` 中内置 **8GB / 12GB / 16GB / 24GB+** 四档自动识别引擎。
+- **动态场景预设与一键最优按钮**：根据本机实测显存与算力架构（`sm_75` vs `sm_80+`）自动生成「★ 本卡一键最优」「日常稳态 / 外接屏」「长上下文优先」三套方案，并在 UI 顶部新增「★ 一键最优预设」快捷按钮与分档徽章。
+
 ### v1.5.0 (2026-12-15)
 - **环境路径全自适应（去硬编码）**：移除 `tuner_server.py` 硬编码路径，支持 Strata 直接部署在盘符下级目录（如 `D:\Strata`）时将脚本统一安装于目标目录内、避免污染盘符根目录；`start_strata.ps1`、`tuner_server.py` 与 `bench_eval.py` 全面兼容 `%LOCALAPPDATA%\Strata\launch`、`active_profile.txt` 记忆恢复与 `STRATA_HOME` 路径隔离。
 - **GPU 算力架构自适应**：安装脚本、`start_strata.ps1`、`tuner_server.py` 与前端 UI 均通过 `nvidia-smi` 自动探测显卡型号、`compute_cap` 与显存容量；仅在 Turing（`sm_75`）架构默认启用 `STRATA_SM75_*` 优化开关，在 Ampere / Ada Lovelace（如 RTX 4060 `sm_89`）/ Blackwell 等新架构自动切换通用最优预设且不污染配置。
@@ -59,6 +63,6 @@ Strata_tune/
 - [x] 支持将当前调优参数与历史测速结果（TTFT / Prefill / Decode）持久化对比趋势图表（已在 `v1.3.0` 完成）。
 - [x] 探索 Windows 计划任务 / 系统托盘驻留模式，实现开机静默托管启动（已在 `v1.4.0` 完成）。
 - [x] 全面去除路径与显卡架构硬编码，支持多代 NVIDIA GPU 自适应与 1M 上下文配置（已在 `v1.5.0` 完成）。
-- [ ] 根据不同显卡显存容量（8GB / 12GB / 16GB / 24GB+）自动生成分档推荐参数与一键最优预设。
+- [x] 根据不同显卡显存容量（8GB / 12GB / 16GB / 24GB+）自动生成分档推荐参数与一键最优预设（已在 `v1.6.0` 完成）。
 - [ ] 探索模型目录自动扫描与多卡 / 混合分流参数向导。
 

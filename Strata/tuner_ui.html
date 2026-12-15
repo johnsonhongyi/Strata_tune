@@ -262,22 +262,19 @@
       </div>
       <div class="preset-row">
         <div>
-          <div class="field-label" style="margin-bottom:5px;color:var(--gold)">① 优化目标</div>
+          <div class="field-label" style="margin-bottom:5px;color:var(--gold)">① 分档推荐预设 <span id="vramTierBadge" style="color:var(--green);font-size:11px;margin-left:4px;"></span></div>
           <select id="presetSelect" onchange="applyPreset()">
             <option value="custom">当前自定义配置</option>
-            <option value="extreme_igpu">极限性能（纯核显输出推荐：256 MiB + k8v4，实测 16.8–25.6 tok/s）</option>
-            <option value="golden_512">黄金稳态（外接屏/桌面高稳：512 MiB + k8v4，实测 14.8–18.1 tok/s）</option>
-            <option value="safe_1024">双屏保守（防 WDDM 抖动：1024 MiB + int8，实测 12.5 tok/s）</option>
           </select>
         </div>
         <div>
           <div class="field-label" style="margin-bottom:5px;color:var(--gold)">② 运行场景建议（核显 / 独显输出）</div>
           <select id="displayMode" onchange="updateAdvice()">
-            <option value="igpu">仅内屏 / 核显输出（独显无外屏负载，可用 256 MiB）</option>
+            <option value="igpu">仅内屏 / 核显输出（独显无外屏负载，可用较低预留）</option>
             <option value="dgpu">外接显示器 / 双屏模式（独显带桌面，建议 ≥ 512–1024 MiB）</option>
           </select>
         </div>
-        <button class="btn-ghost" onclick="applyPreset(true)">应用推荐预设</button>
+        <button class="btn-primary" onclick="applyOptimalPreset()">★ 一键最优预设</button>
       </div>
       <div class="advice-banner" id="adviceBanner">正在分析当前参数与硬件匹配度...</div>
     </div>
@@ -479,7 +476,7 @@
     </div>
 
     <div class="footer">
-      <button class="btn-secondary" onclick="applyPresetValue('golden_512')">恢复黄金默认</button>
+      <button class="btn-secondary" onclick="applyOptimalPreset()">恢复本卡最优</button>
       <div class="btn-row">
         <button class="btn-secondary" style="border-color:rgba(248,113,113,0.45);color:var(--red)" onclick="stopStrata()">停止模型</button>
         <button class="btn-secondary" onclick="saveOnly()">仅保存配置</button>
@@ -557,9 +554,33 @@
       updateAdvice();
     }
 
+    function renderVramTierPresets(tier) {
+      if (!tier || !Array.isArray(tier.presets)) return;
+      window._vramTier = tier;
+      window._tierPresets = {};
+      const badge = document.getElementById("vramTierBadge");
+      if (badge) badge.textContent = `[${tier.tier_label} · ${tier.expert_slots}]`;
+      const sel = document.getElementById("presetSelect");
+      if (!sel) return;
+      const sig = tier.tier_id + ":" + tier.presets.map(p => p.id).join(",");
+      if (sel.dataset.sig === sig) return;
+      sel.dataset.sig = sig;
+      const curVal = sel.value || "custom";
+      sel.innerHTML = '<option value="custom">当前自定义配置</option>';
+      for (const p of tier.presets) {
+        window._tierPresets[p.id] = p.params;
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.label;
+        sel.appendChild(opt);
+      }
+      if (Array.from(sel.options).some(o => o.value === curVal)) sel.value = curVal;
+    }
+
     function fillForm(cfg) {
       if (cfg.gpu_profile) window._gpuProfile = cfg.gpu_profile;
       if (cfg.config_name) window._activeConfigName = cfg.config_name;
+      if (cfg.vram_tier) renderVramTierPresets(cfg.vram_tier);
       const gp = window._gpuProfile || {};
       const subEl = document.getElementById("subTitle");
       if (subEl) {
@@ -616,10 +637,12 @@
     }
 
     function applyPresetValue(name) {
-      if (!PRESETS[name]) return;
-      const preset = { ...PRESETS[name] };
+      const tierMap = window._tierPresets || {};
+      const base = tierMap[name] || PRESETS[name];
+      if (!base) return;
+      const preset = { ...base };
       const gp = window._gpuProfile || {};
-      if (gp.ok && !gp.is_sm75) {
+      if (!tierMap[name] && gp.ok && !gp.is_sm75) {
         preset.sm75_perf = false;
         preset.bf16_tc = false;
         preset.select_simt = false;
@@ -635,7 +658,16 @@
 
     function applyPreset() {
       const val = document.getElementById("presetSelect").value;
-      if (PRESETS[val]) applyPresetValue(val);
+      if ((window._tierPresets && window._tierPresets[val]) || PRESETS[val]) applyPresetValue(val);
+    }
+
+    function applyOptimalPreset() {
+      if (window._tierPresets && window._tierPresets.tier_optimal) {
+        applyPresetValue("tier_optimal");
+        document.getElementById("logBox").textContent = `★ 已按「${(window._vramTier && window._vramTier.tier_label) || "当前显卡"}」填入一键最优预设，点击「保存并启动 / 重启 Strata」生效。`;
+      } else {
+        applyPresetValue("golden_512");
+      }
     }
 
     function updateAdvice() {
@@ -643,12 +675,14 @@
       const ram = Number(document.getElementById("ram_keep_gib").value || 4);
       const kv = document.getElementById("kv").value;
       const mode = document.getElementById("displayMode").value;
+      const tier = window._vramTier;
       const msgs = [];
 
+      if (tier) {
+        msgs.push(`📊 <strong>${tier.tier_label}（${tier.vram_gib} GiB）</strong>：${tier.summary}。`);
+      }
       if (mode === "dgpu" && vram < 512) {
         msgs.push("⚠ 外接屏模式下显存预留 < 512 MiB 极易触发 WDDM 分页掉速，建议调至 512–1024。");
-      } else if (mode === "igpu" && vram === 256) {
-        msgs.push("✅ 核显模式 + 256 MiB 为本机实测极限配置（Prefill 780 tok/s，Decode 16.8–25.6 tok/s）。");
       } else if (vram < 256) {
         msgs.push("⚠ 显存预留低于 256 MiB 风险较高，首次加载或高并发可能触发 WDDM 卡顿。");
       } else {

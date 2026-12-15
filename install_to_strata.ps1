@@ -48,16 +48,20 @@ Write-Host "已复制启动脚本与调优 UI 文件！" -ForegroundColor Green
 if ($ApplyOptimalParams) {
     $gpuName = "Unknown"
     $gpuCap = ""
+    $vramMib = 0
     try {
-        $smi = (& nvidia-smi --query-gpu=name,compute_cap --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
+        $smi = (& nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
         if ($smi) {
             $parts = $smi -split ','
             $gpuName = $parts[0].Trim()
             if ($parts.Count -ge 2) { $gpuCap = $parts[1].Trim() }
+            if ($parts.Count -ge 3) { $vramMib = [int][double]$parts[2].Trim() }
         }
     } catch { }
     $isSm75 = ($gpuCap -eq "7.5")
-    Write-Host ("检测到显卡: {0} (compute_cap={1}, sm_75={2})" -f $gpuName, $gpuCap, $isSm75) -ForegroundColor Cyan
+    $vramGib = if ($vramMib -gt 0) { [math]::Round($vramMib / 1024.0, 1) } else { 8.0 }
+    $vramTier = if ($vramGib -lt 10.5) { "8GB" } elseif ($vramGib -lt 14.5) { "12GB" } elseif ($vramGib -lt 20.5) { "16GB" } else { "24GB+" }
+    Write-Host ("检测到显卡: {0} (compute_cap={1}, sm_75={2}, 显存={3} GiB -> {4} 档)" -f $gpuName, $gpuCap, $isSm75, $vramGib, $vramTier) -ForegroundColor Cyan
 
     $launchDir = Join-Path $targetStrata "LocalAppData\Strata\launch"
     if (-not (Test-Path $launchDir)) { $launchDir = Join-Path $env:LOCALAPPDATA "Strata\launch" }

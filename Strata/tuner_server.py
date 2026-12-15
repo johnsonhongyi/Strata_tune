@@ -118,6 +118,315 @@ def _detect_gpu_profile() -> dict[str, Any]:
 
 
 GPU_PROFILE = _detect_gpu_profile()
+
+
+def _build_vram_tier_recommendation(gpu: dict[str, Any]) -> dict[str, Any]:
+    """根据显卡显存容量（8GB / 12GB / 16GB / 24GB+）与架构生成分档推荐参数与一键最优预设。"""
+    vram_mib = int(gpu.get("vram_total_mib") or 0)
+    vram_gib = round(vram_mib / 1024.0, 1) if vram_mib > 0 else 8.0
+    is_sm75 = bool(gpu.get("is_sm75"))
+
+    common_env = {
+        "sm75_perf": is_sm75,
+        "bf16_tc": is_sm75,
+        "select_simt": is_sm75,
+        "adapt_overlap": True,
+        "pf_fused_sm75": is_sm75,
+        "tc_sm75": is_sm75,
+        "qsa_k8v4_tc": is_sm75,
+    }
+
+    if vram_gib < 10.5:
+        tier_id = "8gb"
+        tier_label = "8GB 级显存"
+        expert_slots = "~1,500 槽位"
+        summary = "显存紧凑型：优先保热专家驻留与低 KV 占用，建议关闭或 CPU 运行视觉模型"
+        presets = [
+            {
+                "id": "tier_optimal",
+                "label": f"★ 本卡一键最优（8GB 极速：{('k8v4' if is_sm75 else 'int8')} · 32K · 留{256 if is_sm75 else 384}M）",
+                "params": {
+                    "kv": "k8v4" if is_sm75 else "int8",
+                    "max_context": 32768,
+                    "vram_reserve_mib": 256 if is_sm75 else 384,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 3,
+                    "prefill": "4096" if is_sm75 else "auto",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "cpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 80,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+            {
+                "id": "tier_balanced",
+                "label": "日常稳态 / 外接屏（8GB 防 WDDM 抖动：int8 · 32K · 留512M）",
+                "params": {
+                    "kv": "int8",
+                    "max_context": 32768,
+                    "vram_reserve_mib": 512,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 3,
+                    "prefill": "4096",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "cpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 80,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+            {
+                "id": "tier_long_ctx",
+                "label": "长上下文优先（8GB 128K 省显存：k8v4 · 128K · prefill=2048）",
+                "params": {
+                    "kv": "k8v4",
+                    "max_context": 131072,
+                    "vram_reserve_mib": 512,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 3,
+                    "prefill": "2048",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "0.35",
+                    "vision_mode": "off",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 64,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+        ]
+    elif vram_gib < 14.5:
+        tier_id = "12gb"
+        tier_label = "12GB 级显存"
+        expert_slots = "~3,800 槽位"
+        summary = "主流甜点级：可兼顾 int8 精度与 64K–128K 上下文，建议预留 512 MiB 防止桌面抢占"
+        presets = [
+            {
+                "id": "tier_optimal",
+                "label": "★ 本卡一键最优（12GB 均衡：int8 · 64K · 留512M · spec=4）",
+                "params": {
+                    "kv": "int8",
+                    "max_context": 65536,
+                    "vram_reserve_mib": 512,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 4,
+                    "prefill": "auto",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "cpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 96,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+            {
+                "id": "tier_balanced",
+                "label": "多任务稳态（12GB 高余量：int8 · 32K · 留768M）",
+                "params": {
+                    "kv": "int8",
+                    "max_context": 32768,
+                    "vram_reserve_mib": 768,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 3,
+                    "prefill": "auto",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "cpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 80,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+            {
+                "id": "tier_long_ctx",
+                "label": "长上下文优先（12GB 128K：k8v4 · 128K · 留512M）",
+                "params": {
+                    "kv": "k8v4",
+                    "max_context": 131072,
+                    "vram_reserve_mib": 512,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 4,
+                    "prefill": "4096",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "cpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 80,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+        ]
+    elif vram_gib < 20.5:
+        tier_id = "16gb"
+        tier_label = "16GB 级显存"
+        expert_slots = "~5,800 槽位"
+        summary = "高配甜点级：可原生驻留更多专家并开启 128K 上下文与 GPU 弹性视觉编码"
+        presets = [
+            {
+                "id": "tier_optimal",
+                "label": "★ 本卡一键最优（16GB 性能：int8 · 128K · 留512M · vision=gpu）",
+                "params": {
+                    "kv": "int8",
+                    "max_context": 131072,
+                    "vram_reserve_mib": 512,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 4,
+                    "prefill": "auto",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "gpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 112,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+            {
+                "id": "tier_balanced",
+                "label": "高吞吐稳态（16GB 留768M：int8 · 64K · prefill=8192）",
+                "params": {
+                    "kv": "int8",
+                    "max_context": 65536,
+                    "vram_reserve_mib": 768,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 4,
+                    "prefill": "8192",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "gpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 96,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+            {
+                "id": "tier_long_ctx",
+                "label": "超长上下文（16GB 256K：k8v4 · 256K · vision=cpu）",
+                "params": {
+                    "kv": "k8v4",
+                    "max_context": 262144,
+                    "vram_reserve_mib": 512,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 4,
+                    "prefill": "4096",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "cpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 96,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+        ]
+    else:
+        tier_id = "24gb_plus"
+        tier_label = "24GB+ 旗舰显存"
+        expert_slots = "10,000+ 槽位 (高驻留)"
+        summary = "旗舰显存级：大幅减少专家换入换出，支持高精度 KV、256K+ 长上下文与全 GPU 视觉"
+        presets = [
+            {
+                "id": "tier_optimal",
+                "label": "★ 本卡一键最优（24GB+ 旗舰：int8 · 128K · 留768M · vision=gpu）",
+                "params": {
+                    "kv": "int8",
+                    "max_context": 131072,
+                    "vram_reserve_mib": 768,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 4,
+                    "prefill": "auto",
+                    "prefill_cpu_share": "0",
+                    "pcie_frac": "auto",
+                    "vision_mode": "gpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 128,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+            {
+                "id": "tier_balanced",
+                "label": "高保真质量（24GB+ FP16 KV：fp16 · 64K · 留1024M）",
+                "params": {
+                    "kv": "fp16",
+                    "max_context": 65536,
+                    "vram_reserve_mib": 1024,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 4,
+                    "prefill": "auto",
+                    "prefill_cpu_share": "0",
+                    "pcie_frac": "auto",
+                    "vision_mode": "gpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 128,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+            {
+                "id": "tier_long_ctx",
+                "label": "超长上下文（24GB+ 256K：int8 · 256K · 留768M）",
+                "params": {
+                    "kv": "int8",
+                    "max_context": 262144,
+                    "vram_reserve_mib": 768,
+                    "ram_keep_gib": 4,
+                    "ple_io": "direct",
+                    "spec": 4,
+                    "prefill": "8192",
+                    "prefill_cpu_share": "auto",
+                    "pcie_frac": "auto",
+                    "vision_mode": "gpu",
+                    "adapt_async": "1",
+                    "adapt_every": 1,
+                    "adapt_swaps": 128,
+                    "adapt_decay": 0.97,
+                    **common_env,
+                },
+            },
+        ]
+
+    return {
+        "tier_id": tier_id,
+        "tier_label": tier_label,
+        "vram_gib": vram_gib,
+        "expert_slots": expert_slots,
+        "summary": summary,
+        "presets": presets,
+    }
+
+
 STRATA_ROOT = _detect_strata_root()
 if sys.stdout is None or sys.stderr is None:
     _log_f = (STRATA_ROOT / "tuner_service.log").open("a", encoding="utf-8", errors="replace")
@@ -337,6 +646,7 @@ def read_config_summary() -> dict[str, Any]:
         "model_name": str(raw.get("model_name", CONFIG_PATH.stem)),
         "strata_root": str(STRATA_ROOT),
         "gpu_profile": GPU_PROFILE,
+        "vram_tier": _build_vram_tier_recommendation(GPU_PROFILE),
         "kv": _get_arg(args, "--kv", "k8v4" if is_sm75 else "int8"),
         "max_context": int(_get_arg(args, "--max-context", "32768") or 32768),
         "vram_reserve_mib": int(_get_arg(args, "--vram-reserve-mib", "256") or 256),
