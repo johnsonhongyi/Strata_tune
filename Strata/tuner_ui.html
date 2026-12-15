@@ -235,7 +235,10 @@
         <h1>Strata 性能调优</h1>
         <div class="sub">对齐 Basalt 调优方式 · 适配 RTX 2070 Max-Q (sm_75) · 保存后写入 compact-32k.json 并支持一键重启测试</div>
       </div>
-      <button class="btn-ghost" id="btnToggleAdv" onclick="toggleAdv()">高级参数 ›</button>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn-ghost" id="btnAutostart" onclick="toggleAutostart()">开机静默自启: 检测中</button>
+        <button class="btn-ghost" id="btnToggleAdv" onclick="toggleAdv()">高级参数 ›</button>
+      </div>
     </div>
 
     <div class="telemetry-bar" id="telemetryBar">
@@ -801,6 +804,13 @@
           }
         }
         if (data.profiles) renderProfiles(data.profiles, data.active_profile);
+        if (data.autostart_enabled !== undefined) {
+          window._autostartOn = !!data.autostart_enabled;
+          const ab = document.getElementById("btnAutostart");
+          ab.textContent = window._autostartOn ? "开机静默自启: 已开启" : "开机静默自启: 未开启";
+          ab.style.borderColor = window._autostartOn ? "var(--green)" : "var(--border)";
+          ab.style.color = window._autostartOn ? "var(--green)" : "var(--text)";
+        }
         if (data.bench_history !== undefined) {
           _lastHistory = data.bench_history;
           if (_activeLogTab === "history") renderHistory(_lastHistory);
@@ -816,6 +826,25 @@
         return data;
       } catch (e) {
         console.error(e);
+      }
+    }
+
+    async function toggleAutostart() {
+      const next = !window._autostartOn;
+      const res = await fetch("/api/autostart/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: next })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        window._autostartOn = !!data.enabled;
+        const ab = document.getElementById("btnAutostart");
+        ab.textContent = window._autostartOn ? "开机静默自启: 已开启" : "开机静默自启: 未开启";
+        ab.style.borderColor = window._autostartOn ? "var(--green)" : "var(--border)";
+        ab.style.color = window._autostartOn ? "var(--green)" : "var(--text)";
+        switchLogTab("console");
+        document.getElementById("logBox").textContent = "✅ " + data.message;
       }
     }
 

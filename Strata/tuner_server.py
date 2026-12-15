@@ -64,6 +64,12 @@ def _get_lan_ip() -> str:
 
 
 STRATA_ROOT = _detect_strata_root()
+if sys.stdout is None or sys.stderr is None:
+    _log_f = (STRATA_ROOT / "tuner_service.log").open("a", encoding="utf-8", errors="replace")
+    if sys.stdout is None:
+        sys.stdout = _log_f
+    if sys.stderr is None:
+        sys.stderr = _log_f
 CONFIG_PATH = _detect_config_path(STRATA_ROOT)
 LAUNCH_DIR = CONFIG_PATH.parent
 STRATA_PY = STRATA_ROOT / "terminal" / "current" / "strata.py"
@@ -161,6 +167,36 @@ def _find_vision_assets(args: list[str] | None = None) -> tuple[str, str]:
     return exe_path, mmproj_path
 
 
+STARTUP_VBS = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "StrataTunerSilent.vbs"
+
+
+def is_autostart_enabled() -> bool:
+    """检查当前用户启动目录是否已注册静默开机自启。"""
+    return bool(os.environ.get("APPDATA")) and STARTUP_VBS.is_file()
+
+
+def set_autostart(enabled: bool) -> dict[str, Any]:
+    """开启或关闭 Windows 当前用户登录静默开机自启（无需管理员权限）。"""
+    if not os.environ.get("APPDATA"):
+        raise RuntimeError("未检测到 APPDATA 环境变量")
+    if enabled:
+        STARTUP_VBS.parent.mkdir(parents=True, exist_ok=True)
+        pyw = STRATA_ROOT / "terminal" / "current" / "python" / "pythonw.exe"
+        if not pyw.is_file():
+            pyw = PYTHON_EXE
+        tuner_py = Path(__file__).resolve()
+        cmd = f'"{pyw}" "{tuner_py}" 8081 --autostart'
+        vbs = (
+            'Set WshShell = CreateObject("WScript.Shell")\n'
+            f'WshShell.Run "{cmd.replace(chr(34), chr(34)+chr(34))}", 0, False\n'
+        )
+        STARTUP_VBS.write_text(vbs, encoding="utf-8")
+        return {"ok": True, "enabled": True, "message": "已开启开机静默自启（随系统登录后台托管 8081+8080）。"}
+    if STARTUP_VBS.exists():
+        STARTUP_VBS.unlink()
+    return {"ok": True, "enabled": False, "message": "已关闭开机静默自启。"}
+
+
 def _list_profiles() -> list[dict[str, Any]]:
     """列出 launch 目录下所有可用的 Strata 运行配置文件。"""
     if not LAUNCH_DIR.exists():
@@ -216,6 +252,9 @@ def save_as_profile(name: str, payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def read_config_summary() -> dict[str, Any]:
+    global CONFIG_PATH
+    if not CONFIG_PATH.is_file():
+        CONFIG_PATH = _detect_config_path(STRATA_ROOT)
     raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
     args: list[str] = list(raw.get("args") or [])
     env: dict[str, str] = dict(raw.get("env") or {})
@@ -641,6 +680,7 @@ class TunerHandler(BaseHTTPRequestHandler):
                     "status": query_hardware_status(),
                     "bench": dict(_BENCH_STATE),
                     "bench_history": _read_bench_history(30),
+                    "autostart_enabled": is_autostart_enabled(),
                     "managed_alive": managed_alive,
                     "console_logs": "\n".join(_LOG_RING),
                 },
@@ -681,6 +721,11 @@ class TunerHandler(BaseHTTPRequestHandler):
                 if payload:
                     write_config_summary(payload)
                 res = restart_strata_service()
+                self._send_json(HTTPStatus.OK, res)
+                return
+            if self.path == "/api/autostart/toggle":
+                payload = self._read_json()
+                res = set_autostart(bool(payload.get("enabled", False)))
                 self._send_json(HTTPStatus.OK, res)
                 return
             if self.path == "/api/bench/clear":

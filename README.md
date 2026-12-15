@@ -31,6 +31,10 @@ Strata_tune/
 
 ## 版本更新记录
 
+### v1.4.0 (2026-12-15)
+- **Windows 静默后台驻留与开机自启**：新增 `strata_tuner_silent.bat`（基于 `pythonw.exe` 无黑框静默运行 8081+8080，支持 `strata_tuner_silent.bat stop` 一键停止）。
+- **UI 一键开机自启控制**：调优 UI 顶部新增「开机静默自启」开关按钮（免管理员权限在当前用户 Startup 目录创建/清理 `StrataTunerSilent.vbs`），并自动将 `pythonw` 模式日志重定向至 `tuner_service.log`。
+
 ### v1.3.0 (2026-12-15)
 - **测速历史持久化与趋势对比图**：`bench_eval.py` 与 `tuner_server.py` 自动记录每次测速的参数快照（Profile、KV、上下文、显存预留、Vision）及短/中/长上下文的 `Decode tok/s` 与 `TTFT` 至 `bench_history.jsonl`。
 - **纯原生 SVG 对比趋势图**：调优 UI 新增「性能趋势对比 (历史)」标签页，内置三曲线交互式 SVG 折线图、明细对比表及清空历史功能，零第三方依赖。
@@ -47,5 +51,5 @@ Strata_tune/
 ## 后续规划任务
 - [x] 增加多配置文件（Profile）切换与新建/另存为预设管理（已在 `v1.2.0` 完成）。
 - [x] 支持将当前调优参数与历史测速结果（TTFT / Prefill / Decode）持久化对比趋势图表（已在 `v1.3.0` 完成）。
-- [ ] **下一步**：探索 Windows 计划任务 / 系统托盘驻留模式，实现开机静默托管启动。
+- [x] 探索 Windows 计划任务 / 系统托盘驻留模式，实现开机静默托管启动（已在 `v1.4.0` 完成）。
 

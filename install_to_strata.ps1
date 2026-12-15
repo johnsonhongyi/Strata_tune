@@ -34,6 +34,7 @@ Write-Host "目标 Strata 目录: $targetStrata" -ForegroundColor Cyan
 Copy-Item (Join-Path $tuneRoot "start_strata.ps1") (Join-Path $TargetRoot "start_strata.ps1") -Force
 Copy-Item (Join-Path $tuneRoot "start_strata.bat") (Join-Path $TargetRoot "start_strata.bat") -Force
 Copy-Item (Join-Path $tuneRoot "strata_tuner_ui.bat") (Join-Path $TargetRoot "strata_tuner_ui.bat") -Force
+Copy-Item (Join-Path $tuneRoot "strata_tuner_silent.bat") (Join-Path $TargetRoot "strata_tuner_silent.bat") -Force
 
 Copy-Item (Join-Path $tuneRoot "Strata\tuner_server.py") (Join-Path $targetStrata "tuner_server.py") -Force
 Copy-Item (Join-Path $tuneRoot "Strata\tuner_ui.html") (Join-Path $targetStrata "tuner_ui.html") -Force
