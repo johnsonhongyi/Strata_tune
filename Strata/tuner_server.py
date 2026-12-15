@@ -165,6 +165,7 @@ def _find_vision_assets(args: list[str] | None = None) -> tuple[str, str]:
                 subprocess.run(
                     [str(PYTHON_EXE), str(conv_tool), "--strata", str(strata_vis[0]), "--out", str(out_gguf)],
                     capture_output=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     timeout=120,
                 )
                 if out_gguf.is_file():
@@ -448,6 +449,7 @@ def query_hardware_status() -> dict[str, Any]:
             ],
             capture_output=True,
             text=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=3,
         )
         if res.returncode == 0 and res.stdout.strip():
@@ -515,7 +517,12 @@ def _kill_all_strata(port: int = 8080) -> None:
         "(($_.ProcessId -in $portPids) -or ($_.Name -in @('strata.exe','strata-vision.exe')) -or ($_.CommandLine -match 'strata(\\.exe|\\.py)?\\s+serve\\b')) } | "
         "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
     )
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps_kill], capture_output=True, timeout=10)
+    subprocess.run(
+        ["powershell", "-NoProfile", "-Command", ps_kill],
+        capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        timeout=10,
+    )
     for _ in range(25):
         if _is_port_free(port):
             break
@@ -650,6 +657,7 @@ def _run_bench_worker() -> None:
             encoding="utf-8",
             errors="replace",
             env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=180,
         )
         _BENCH_STATE["output"] = (res.stdout or "") + ("\n" + res.stderr if res.stderr else "")
