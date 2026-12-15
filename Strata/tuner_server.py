@@ -126,11 +126,22 @@ def _find_vision_assets() -> tuple[str, str]:
             break
     models_dir = STRATA_ROOT / "models"
     if models_dir.exists():
-        for pat in ("*Vision*.strata", "*mmproj*.gguf"):
-            hits = sorted(models_dir.rglob(pat))
-            if hits:
-                mmproj_path = str(hits[0])
-                break
+        hits = sorted(models_dir.rglob("*mmproj*.gguf"))
+        if hits:
+            mmproj_path = str(hits[0])
+        else:
+            strata_vis = sorted(models_dir.rglob("*Vision*.strata"))
+            conv_tool = STRATA_ROOT / "terminal" / "current" / "tools" / "qwen4_vision_strata_to_gguf.py"
+            if strata_vis and conv_tool.is_file():
+                out_gguf = strata_vis[0].parent / "main" / "compact" / "vision" / "mmproj.gguf"
+                out_gguf.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    [str(PYTHON_EXE), str(conv_tool), "--strata", str(strata_vis[0]), "--out", str(out_gguf)],
+                    capture_output=True,
+                    timeout=120,
+                )
+                if out_gguf.is_file():
+                    mmproj_path = str(out_gguf)
     return exe_path, mmproj_path
 
 
