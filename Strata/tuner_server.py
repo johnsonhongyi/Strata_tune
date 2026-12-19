@@ -27,7 +27,7 @@ def _detect_strata_root() -> Path:
     if env_dir and Path(env_dir).exists():
         return Path(env_dir).resolve()
     here = Path(__file__).resolve().parent
-    for cand in (here, here.parent / "Strata"):
+    for cand in (here, here.parent / "Strata", here.parent.parent / "Strata"):
         if (cand / "terminal" / "current" / "strata.py").exists() or (cand / "terminal" / "current" / "bin" / "strata.cmd").exists():
             return cand.resolve()
     return here

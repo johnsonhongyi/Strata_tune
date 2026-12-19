@@ -2,6 +2,7 @@
 set "BASE_DIR=%~dp0"
 set "PYW_EXE=%BASE_DIR%Strata\terminal\current\python\pythonw.exe"
 if not exist "%PYW_EXE%" set "PYW_EXE=%BASE_DIR%terminal\current\python\pythonw.exe"
+if not exist "%PYW_EXE%" set "PYW_EXE=%BASE_DIR%..\Strata\terminal\current\python\pythonw.exe"
 set "TUNER_PY=%BASE_DIR%Strata\tuner_server.py"
 if not exist "%TUNER_PY%" set "TUNER_PY=%BASE_DIR%tuner_server.py"
 
@@ -10,6 +11,10 @@ if /i "%~1"=="-h" goto :show_help
 if /i "%~1"=="/?" goto :show_help
 if /i "%~1"=="stop" goto :stop_all
 
+if not exist "%PYW_EXE%" (
+    echo [ERROR] pythonw.exe not found. Please run install_to_strata.bat first or deploy next to Strata folder.
+    exit /b 1
+)
 start "" "%PYW_EXE%" "%TUNER_PY%" --autostart
 echo Started Strata Tuner UI silently in background (check tuner_service.log or configured port).
 timeout /t 2 >nul

@@ -5,6 +5,12 @@ $strataDir = Join-Path $rootDir "Strata"
 if (-not (Test-Path (Join-Path $strataDir "terminal\current\strata.py"))) {
     $strataDir = $rootDir
 }
+if (-not (Test-Path (Join-Path $strataDir "terminal\current\strata.py"))) {
+    $parentStrata = Join-Path (Split-Path -Parent $rootDir) "Strata"
+    if (Test-Path (Join-Path $parentStrata "terminal\current\strata.py")) {
+        $strataDir = $parentStrata
+    }
+}
 
 $env:STRATA_DATA_DIR = $strataDir
 $parentDir = Split-Path -Parent $strataDir
